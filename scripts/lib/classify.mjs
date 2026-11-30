@@ -86,15 +86,27 @@ export function writeRankingAtomic(stateDir, ranking) {
   const dest = path.join(stateDir, STATE_FILE);
   refuseIfReadOnly(dest); // 29mr (T-29mj-2): before the state folder or the temp file is made; install.mjs catches the throw and reports it
   fs.mkdirSync(stateDir, { recursive: true });
-  const tmp = `${dest}.${process.pid}.tmp`;
+  // 30a (class v, node/runtime.md section 5): the temp name is predictable, so it is opened exclusively ('wx') and written THROUGH the descriptor we hold,
+  // never re-opened by path: a file or a link already sitting at the name is skipped (next suffix), never written through, and never removed below.
+  let tmp;
+  let fd;
+  for (let n = 0; n < 100 && fd === undefined; n++) {
+    const name = n === 0 ? `${dest}.${process.pid}.tmp` : `${dest}.${process.pid}.tmp.${n}`;
+    try { fd = fs.openSync(name, 'wx'); tmp = name; }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
+  if (fd === undefined) throw new Error(`could not create a temp file beside ${dest}: every candidate name is taken`);
   try {
-    fs.writeFileSync(tmp, JSON.stringify(ranking, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(fd, JSON.stringify(ranking, null, 2) + '\n', 'utf8');
+    fs.closeSync(fd);
+    fd = undefined;
     // Windows (#7): dest held open (e.g. the conductor reading ranking.json) -> renameSync throws EPERM/EBUSY. Retried a bounded number of times, then it throws and the
     // old ranking stays (node/runtime.md section 5: never an in-place write). install.mjs catches the throw and reports it.
     renameWithRetry(tmp, dest);
   } finally {
-    // Phoenix #1 (zero-garbage): a failed write/rename never leaves a stray temp.
-    // On success the rename consumed tmp, so this is a no-op.
+    // Phoenix #1 (zero-garbage): a failed write/rename never leaves a stray temp, and only the temp THIS call created is removed (tmp is set only by
+    // the successful exclusive open above). On success the rename consumed tmp, so this is a no-op.
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
   }
 }

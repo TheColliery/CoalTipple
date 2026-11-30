@@ -402,3 +402,50 @@ test('MARK 5: a successor id of an already-known family (fable-5-2) and an id of
   const exact = { tiers: { low: [GEN.haiku], mid: [GEN.sonnet], heavy: [GEN.opus], reasoning: [GEN.fable] } };
   assert.deepEqual(resolveWorker(exact, 'reasoning', { blocked: [GEN.fable] }), { tier: 'heavy', model: GEN.opus }, 'declined/blocked fable-5-1 caps at the rung below');
 });
+
+// 30a (class v, node/runtime.md section 5): the ranking's temp name is predictable, so it is opened exclusively ('wx') and written through the
+// descriptor: a file, or a link, already sitting at that name is never written through (the same property writeConfigAtomic has).
+test('writeRankingAtomic: a file already at the predictable temp name is left untouched (exclusive open) and the new ranking still lands (30a, class v)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-rank-excl-'));
+  try {
+    const dest = path.join(dir, 'ranking.json');
+    fs.writeFileSync(dest, JSON.stringify(RANKING({ old: true })), 'utf8');
+    const planted = `${dest}.${process.pid}.tmp`;
+    fs.writeFileSync(planted, 'PLANTED -- not ours to write', 'utf8');
+    writeRankingAtomic(dir, RANKING({ fresh: true }));
+    assert.equal(fs.readFileSync(planted, 'utf8'), 'PLANTED -- not ours to write', 'the planted file must be byte-for-byte untouched');
+    assert.deepEqual(JSON.parse(fs.readFileSync(dest, 'utf8')).tiers, { fresh: true }, 'the real write still lands');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['ranking.json', path.basename(planted)].sort(), 'no orphan temp of ours beside the planted one');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('writeRankingAtomic: a link planted at the predictable temp name is refused, the pointed-at file is never touched (30a, class v)', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-rank-link-'));
+  try {
+    const dest = path.join(dir, 'ranking.json');
+    const victim = path.join(dir, 'victim.txt');
+    fs.writeFileSync(dest, JSON.stringify(RANKING({ old: true })), 'utf8');
+    fs.writeFileSync(victim, 'VICTIM -- outside the destination entirely', 'utf8');
+    try { fs.symlinkSync(victim, `${dest}.${process.pid}.tmp`, 'file'); }
+    catch (e) { t.skip(`symlink privilege unavailable here (${e.code}); the plain-file leg above pins the same exclusive open`); return; }
+    writeRankingAtomic(dir, RANKING({ fresh: true }));
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'VICTIM -- outside the destination entirely');
+    assert.deepEqual(JSON.parse(fs.readFileSync(dest, 'utf8')).tiers, { fresh: true });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('writeRankingAtomic: a failed rename keeps the old ranking and removes only the temp it made (30a, class v)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-rank-keep-'));
+  try {
+    const dest = path.join(dir, 'ranking.json');
+    fs.writeFileSync(dest, JSON.stringify(RANKING({ old: true })), 'utf8');
+    const planted = `${dest}.${process.pid}.tmp`;
+    fs.writeFileSync(planted, 'PLANTED', 'utf8');
+    mock.method(fs, 'renameSync', () => { throw heldErr('EPERM'); });
+    assert.throws(() => writeRankingAtomic(dir, RANKING({ fresh: true })), /EPERM/);
+    mock.restoreAll();
+    assert.deepEqual(JSON.parse(fs.readFileSync(dest, 'utf8')).tiers, { old: true }, 'the old ranking stays');
+    assert.equal(fs.readFileSync(planted, 'utf8'), 'PLANTED', 'a temp this call did not create is never removed');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['ranking.json', path.basename(planted)].sort(), 'the temp this call made is gone');
+  } finally { mock.restoreAll(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
