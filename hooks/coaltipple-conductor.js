@@ -35,6 +35,42 @@ function findGitRoot(startDir) {
     dir = parent;
   }
 }
+// E2-4 class (14a, hooks-safety.md section 10): the project's tool-owned paths arrive with a CLONED repo, so a link (junction/symlink) anywhere between the
+// project root and a candidate could make this hook READ a stranger's file from outside the project. containedPath proves no link redirects a candidate (both
+// sides through fs.realpathSync.native, the physical path must EQUAL the literal expected one); a refused candidate is read as ABSENT, silently (Phoenix #4/#13).
+// This block is an inlined VERBATIM copy of scripts/lib/contain.mjs (Phoenix #9: the hook cannot import); verify.mjs fails if the two drift.
+// <contain-shared: physical+containedPath> -- the conductor inlines this block verbatim; edit it here, then mirror it there
+function physical(p) {
+  let cur = path.resolve(p);
+  const tail = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync.native(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch (e) {
+      if (e.code === 'EACCES' || e.code === 'EPERM') { // realpath could not open the entry (an ACL that denies read): a plain entry still resolves as its parent + its own name, a link does not
+        try { if (fs.lstatSync(cur).isSymbolicLink()) return null; } catch { return null; }
+      } else {
+        if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return null; // ELOOP, ...: fail closed
+        try { fs.lstatSync(cur); return null; } catch (e2) { if (e2.code !== 'ENOENT') return null; } // it exists but did not resolve: a dangling link
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    tail.push(path.basename(cur));
+    cur = parent;
+  }
+}
+function containedPath(projectRoot, target) {
+  const lexRoot = path.resolve(projectRoot);
+  const rel = path.relative(lexRoot, path.resolve(target));
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return null;
+  const realRoot = physical(lexRoot);
+  if (realRoot === null) return null;
+  const actual = physical(target);
+  return actual !== null && actual === path.join(realRoot, rel) ? actual : null;
+}
+// </contain-shared: physical+containedPath>
 // Namespace campaign (#69+#39): first-found-wins over the SAME order as
 // config-load.mjs's projectConfigCandidates -- own agent dir (always .claude for
 // this room) -> .agents -> .gemini -> LEGACY-1 <gitroot>/.claude/.coaltipple.json
@@ -47,6 +83,54 @@ function projectConfigCandidates(cwd) {
   candidates.push(path.join(root, '.coaltipple.json')); // LEGACY-2, always last
   return candidates;
 }
+// JSONC comment stripper: one left-to-right counted pass, linear on every input shape. The declaration and its body are held
+// byte-equal with scripts/lib/jsonc.mjs and the plugin/ mirror by scripts/lib/jsonc-sync.mjs (ported from CoalMine commit 373c696).
+function stripJsonc(content, counter) {
+  const n = content.length;
+  let out = '';
+  let from = 0; // start of the text not yet copied to out
+  let i = 0;
+  let steps = 0;
+  while (i < n) {
+    steps++;
+    const c = content[i];
+    if (c === '"') {
+      // a string runs to its first unescaped quote, or to the end of the input; it is kept whole
+      i++;
+      while (i < n) {
+        steps++;
+        if (content[i] === '\\') i += 2;
+        else if (content[i++] === '"') break;
+      }
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '/') {
+      out += content.slice(from, i);
+      i += 2;
+      while (i < n) {
+        steps++;
+        const d = content[i];
+        if (d === '\n' || d === '\r' || d === '\u2028' || d === '\u2029') break;
+        i++;
+      }
+      from = i;
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '*') {
+      let j = i + 2;
+      while (j < n && !(content[j] === '*' && content[j + 1] === '/')) { steps++; j++; }
+      if (j >= n) break; // unclosed: the rest of the input is kept as it is
+      out += content.slice(from, i);
+      i = j + 2;
+      from = i;
+      continue;
+    }
+    i++;
+  }
+  out += content.slice(from);
+  if (counter) counter.steps += steps;
+  return out;
+}
 // UMB-174(b) -- returns { cfg, reason }, never a bare object-or-null. An ABSENT file
 // (ENOENT) is the normal, silent case: reason stays null, nothing to report. Any other
 // failure mode is a file that EXISTS but could not be turned into a config, and each
@@ -57,21 +141,63 @@ function projectConfigCandidates(cwd) {
 // readJsonc and configure.mjs's parseConfig (verified consistent, not re-derived here) --
 // a BOM-prefixed VALID object must be READ, never reported as "malformed JSON" by an
 // implementation that tried to parse before stripping.
-function readCfgFile(file) {
+// A config file over this many bytes is never read whole and never stripped: it is named (too large) and skipped.
+// Held equal with scripts/lib/config-bound.mjs by scripts/lib/jsonc-sync.mjs.
+const MAX_CONFIG_BYTES = 1024 * 1024;
+// 29nn (T, the check-then-use window): the openChecked block below is scripts/lib/config-bound.mjs's, inlined verbatim (Phoenix #9: the hook cannot import; scripts/verify.mjs fails if the
+// two drift). A PROJECT file is read with its project root: a link in the folder chain, a link at the file, or a file that is not the one lstat checked (dev and ino compared with the
+// opened handle) is REFUSED and reads as ABSENT, silently (Phoenix #4 and #13): a file swapped at its own name is never read where the volume reports an inode. On a volume that reports inode 0 the dev/ino compare is skipped (the
+// header comment of scripts/lib/config-bound.mjs), so that leg is the old check by name. ONE further exception, a stated limit: a folder of the chain swapped for a link after the walk and before the file's
+// lstat is still read (the comment at the open below; the config-bound.mjs header). The global file passes no root.
+// <identity-read-shared: openChecked> -- the conductor inlines this block verbatim; edit it here, then mirror it there
+function openChecked(file, root) {
+  const refuse = (code, why) => { const e = new Error(`${why}: ${file}`); e.code = code; return e; };
+  if (root != null) {
+    const lexRoot = path.resolve(root);
+    const rel = path.relative(lexRoot, path.dirname(path.resolve(file)));
+    if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw refuse('ELINK', 'the config is not under its project root');
+    let cur = lexRoot;
+    for (const seg of rel.split(path.sep).filter(Boolean)) {
+      cur = path.join(cur, seg);
+      if (!fs.lstatSync(cur).isDirectory()) throw refuse('ELINK', 'a folder on the way to the config is a link or not a folder'); // ENOENT propagates: absent
+    }
+  }
+  let st = fs.lstatSync(file, { bigint: true });
+  if (st.isSymbolicLink()) {
+    if (root != null) throw refuse('ELINK', 'the config file is a link');
+    st = fs.statSync(file, { bigint: true });
+  }
+  if (st.isDirectory()) throw refuse('EISDIR', 'the config is a folder');
+  // STATED LIMIT (T-82): a folder of the chain swapped for a link AFTER the walk above and BEFORE the lstat of the file is still read: the lstat, this open and the fstat then all
+  // agree on the outside file, so the compare below cannot see it. Node's fs offers no handle-relative walk on any platform (CoalLedger's measurement 29np; Linux's only close, /proc/self/fd,
+  // is not taken), so this residual stays; it is not a later fix.
+  const fd = fs.openSync(file, 'r');
+  try {
+    const hs = fs.fstatSync(fd, { bigint: true });
+    if (st.ino !== 0n && hs.ino !== 0n && (hs.dev !== st.dev || hs.ino !== st.ino)) throw refuse('ECHANGED', 'the config file is not the one that was checked (it changed between the check and the open)');
+    return { fd, size: Number(hs.size) };
+  } catch (e) {
+    fs.closeSync(fd);
+    throw e;
+  }
+}
+// </identity-read-shared: openChecked>
+function readCfgFile(file, root) {
   let content;
   try {
-    content = fs.readFileSync(file, 'utf8');
+    const { fd, size } = openChecked(file, root);
+    try {
+      if (size > MAX_CONFIG_BYTES) return { cfg: null, reason: 'too large' };
+      content = fs.readFileSync(fd, 'utf8');
+    } finally { fs.closeSync(fd); }
   } catch (e) {
     if (e.code === 'ENOENT') return { cfg: null, reason: null }; // absent -- nothing to report
+    if (e.code === 'ELINK' || e.code === 'ECHANGED') return { cfg: null, reason: null }; // refused (a link, or a file swapped in after the check): read as absent, never reported
     if (e.code === 'EISDIR') return { cfg: null, reason: 'a directory' };
     return { cfg: null, reason: 'unreadable' }; // EACCES / EPERM / any other read failure
   }
   if (content.charCodeAt(0) === 0xFEFF) content = content.slice(1); // BOM-safe, no literal BOM
-  // String-aware JSONC stripper (CM #12 fix): the string alternative consumes
-  // an escaped char (\\.) or any non-quote/non-backslash char, so a value
-  // ending in a literal backslash terminates the string correctly instead of
-  // leaking escape state into the next token and mis-stripping a later comment.
-  const cleanJson = content.replace(/"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '"' ? m : ''));
+  const cleanJson = stripJsonc(content); // string-aware, linear; the function above is held byte-equal with scripts/lib/jsonc.mjs
   let parsed;
   try {
     // Prototype-pollution guard (OWASP Node.js; flock-canonical -- CoalMine/CoalBoard's own
@@ -96,6 +222,10 @@ const SAFER_ENUM = { mode: ['off', 'delegation', 'escalation', 'auto'], updateMo
 // install). fableConsent has no entry here at all (see the header comment above), so it
 // never needed this and isn't part of the discussion the config-load.mjs comment records.
 const SCHEMA_DEFAULT_ENUM = { mode: 'auto', updateMode: 'ask' };
+// T-29ar-6: the routing master switch and its legacy name are LOWER-ONLY. Safe end = false (routing off, read by
+// routingOff below), schema default = true, so a project false always wins and anything else (true, or a non-boolean)
+// reads as the effective global: false only when the global is an explicit false. Keep in sync with config-load.mjs's SAFER_LOWER_ONLY.
+const SAFER_LOWER_ONLY = ['enableRouting', 'routing'];
 // CB-R1 class (R14; CoalBoard 0a4163b is the exemplar): an UNKNOWN value -- not in the key's enum,
 // or not even a string -- is neither clamped nor validated by "skip it": the shallow-merge result
 // was then the raw junk, so a cloned repo's junk beat a global off. Inside the clamp an unknown
@@ -124,9 +254,10 @@ function loadCfg() {
   // a lower-priority candidate's real content.
   const root = findGitRoot(process.cwd()); // idempotent: projectConfigCandidates(root) resolves the same root
   const candidates = projectConfigCandidates(root);
-  const hitIdx = candidates.findIndex((c) => fs.existsSync(c));
-  const projectPath = hitIdx === -1 ? candidates[0] : candidates[hitIdx];
-  const { cfg: project, reason: projectReason } = readCfgFile(projectPath);
+  // A candidate whose chain holds a link is skipped as if it did not exist (never read); the first contained, EXISTING candidate wins.
+  const hitIdx = candidates.findIndex((c) => containedPath(root, c) !== null && fs.existsSync(c));
+  const projectPath = hitIdx === -1 ? null : candidates[hitIdx];
+  const { cfg: project, reason: projectReason } = projectPath === null ? { cfg: null, reason: null } : readCfgFile(projectPath, root);
   _walk = { root, candidates, hitIdx, globalPath, globalReason, projectReason };
   // Merge only when something loaded; keep null (= "no config") if neither did, so
   // the existing `if (cfg && ...)` guards in main() behave exactly as before.
@@ -138,6 +269,10 @@ function loadCfg() {
       const effectiveGlobal = g !== null ? g : SCHEMA_DEFAULT_ENUM[key];
       const p = enumLiteral(order, project[key]); // unknown project value = ABSENT
       merged[key] = p !== null && order.indexOf(p) <= order.indexOf(effectiveGlobal) ? p : effectiveGlobal; // project may not move PAST the effective global toward the weaker end
+    }
+    for (const key of SAFER_LOWER_ONLY) {
+      if (project[key] === undefined) continue;
+      merged[key] = !(project[key] === false || (global && global[key] === false)); // a project may turn routing off, never back on
     }
   }
   _cfg = merged;
@@ -201,17 +336,26 @@ function updateDue(stamp, today, days) {
   return d >= days;
 }
 // Crash-safe write: temp sibling then atomic rename, so a kill mid-write can never
-// leave a half-written (unparseable) stamp.
+// leave a half-written (unparseable) stamp. T-29ar-7 (node/runtime.md section 5): the temp is a per-pid
+// name opened 'wx', which refuses an existing entry and so never writes through a planted link; a refused
+// open writes nothing (Phoenix #4). Only a temp THIS call created is removed on a failure branch.
 function writeUpdateStamp(today) {
+  let tmp = null;
   try {
     const dir = path.dirname(updateStampPath());
     try { fs.mkdirSync(dir, { recursive: true }); } catch {}
     const final = updateStampPath();
-    const tmp = final + '.tmp';
-    fs.writeFileSync(tmp, today, 'utf8');
+    const name = `${final}.${process.pid}.tmp`;
+    const fd = fs.openSync(name, 'wx');
+    tmp = name;
+    try { fs.writeFileSync(fd, today, 'utf8'); } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, final);
+    tmp = null;
     try { fs.rmSync(oldUpdateStampPath(), { force: true }); } catch {}
-  } catch {}
+  } catch {
+  } finally {
+    if (tmp !== null) { try { fs.rmSync(tmp, { force: true }); } catch {} }
+  }
 }
 
 // The KIND-1 directive per updateMode. English (the agent localizes for the user,
@@ -220,11 +364,11 @@ function writeUpdateStamp(today) {
 function updateDirective(mode, days) {
   switch (mode) {
     case 'ask':
-      return `- CoalTipple self-update (ask the user ONCE via your question tool, in their language): "How should CoalTipple keep itself current?" Offer 3 — **auto** (I check for a newer version about every ${days} days and apply updates when you approve; ~1-2K tokens per check), **remind** (a free periodic reminder; you run \`claude plugin update coaltipple@coaltipple\` yourself), **off** (no reminders). Save the choice: \`node scripts/configure.mjs --updateMode <auto|remind|off>\` (from the CoalTipple repo, or wherever .coaltipple.json lives). Do not check now — the saved mode drives future sessions.`;
+      return `- CoalTipple self-update (ask the user ONCE via your question tool, in their language): "How should CoalTipple keep itself current?" Offer 3 — **auto** (I check for a newer version about every ${days} days and apply updates when you approve; ~1-2K tokens per check), **remind** (a free periodic reminder; you run \`claude plugin update coaltipple@coaltipple\` yourself), **off** (no reminders). Save the choice by setting \`updateMode\` (auto, remind or off) directly in the GLOBAL config file \`~/.claude/.coaltipple.json\` (the one under CLAUDE_CONFIG_DIR if that is set), through your edit tool; in a source checkout of CoalTipple \`node scripts/configure.mjs --updateMode <auto|remind|off>\` does the same (an installed plugin has no scripts/). Do not check now — the saved mode drives future sessions.`;
     case 'auto':
       return '- CoalTipple self-update (standing consent — do this now): follow /coaltipple:update to web-check the latest CoalTipple tag vs the installed plugin.json version. If newer, OFFER `claude plugin update coaltipple@coaltipple` + `/reload-plugins`; if current, say "up to date"; if git/network is unavailable, say so and suggest updating manually later (never assume).';
     case 'remind':
-      return `- CoalTipple self-update reminder (relay to the user in their language, no action needed): it has been ~${days}d since the last CoalTipple update-check — consider \`claude plugin update coaltipple@coaltipple\` to refresh, or switch to auto (\`node scripts/configure.mjs --updateMode auto\`).`;
+      return `- CoalTipple self-update reminder (relay to the user in their language, no action needed): it has been ~${days}d since the last CoalTipple update-check — consider \`claude plugin update coaltipple@coaltipple\` to refresh, or switch to auto by setting \`updateMode\` to \`auto\` in the GLOBAL config file \`~/.claude/.coaltipple.json\` (the one under CLAUDE_CONFIG_DIR if that is set); an installed plugin has no scripts/, and in a source checkout \`node scripts/configure.mjs --updateMode auto\` does it.`;
     default:
       return null; // 'off' (or unknown) -> nothing
   }
@@ -234,8 +378,9 @@ function updateDirective(mode, days) {
 //     fuller file-aware grade). The grader/hint below fires ONLY on a hot
 //     keyword; the always-on routing forcer in main() fires on every prompt. ---
 // <coaltipple-shared: hot-keywords> — synced from scripts/lib/keywords.mjs by build-plugin.mjs; edit keywords.mjs, NOT this block
-const HOT5 = ['concurrency', 'mutex', 'mutexes', 'race condition', 'deadlock', 'deadlocks', 'thread-saf*', 'atomic', 'crypto', 'cryptograph*', 'timing attack', 'timing-attack', 'constant-time', 'constant time', 'timing-safe', 'side-channel', 'encrypt*', 'decrypt*', 'mathematical proof', 'formal proof', 'derive equation', 'complexity bound'];
-const HOT4 = ['oauth', 'authenticat*', 'authoriz*', 'auth bypass', 'sql injection', 'access control', 'permission*', 'secret', 'secrets', 'token', 'tokens', 'password', 'passwords', 'session', 'sessions', 'migrat*', 'schema change', 'payment', 'payments', 'billing', 'rate limit', 'optimize query', 'bug scan', 'scan for bugs', 'find bugs', 'find all bugs', 'security audit', 'security review', 'vulnerability scan', 'audit the codebase', 'code audit', 'legal contract', 'compliance', 'license terms', 'financial audit', 'tax filing', 'valuation', 'medical diagnosis', 'clinical diagnosis', 'dosage', 'clinical trial', 'gdpr', 'hipaa', 'pii'];
+const HOT5 = ['concurrency', 'mutex', 'mutexes', 'race condition', 'race-condition', 'deadlock', 'deadlocks', 'thread-saf*', 'atomic', 'crypto', 'cryptograph*', 'timing attack', 'timing-attack', 'constant-time', 'constant time', 'timing-safe', 'side-channel', 'encrypt*', 'decrypt*', 'mathematical proof', 'formal proof', 'derive equation', 'complexity bound'];
+const HOT4 = ['oauth', 'authenticat*', 'authoriz*', 'auth bypass', 'auth-bypass', 'sql injection', 'sql-injection', 'access control', 'access-control', 'permission*', 'secret', 'secrets', 'token', 'tokens', 'password', 'passwords', 'session', 'sessions', 'migrat*', 'schema change', 'schema-change', 'payment', 'payments', 'billing', 'rate limit', 'rate-limit', 'optimize query', 'bug scan', 'bug-scan', 'scan for bugs', 'find bugs', 'find all bugs', 'security audit', 'security-audit', 'security review', 'security-review', 'vulnerability scan', 'vulnerability-scan', 'audit the codebase', 'code audit', 'code-audit', 'legal contract', 'compliance', 'license terms', 'financial audit', 'tax filing', 'valuation', 'medical diagnosis', 'clinical diagnosis', 'dosage', 'clinical trial', 'gdpr', 'hipaa', 'pii'];
+const HOT_GUARDED = ['race-condition', 'auth-bypass', 'sql-injection', 'access-control', 'schema-change', 'rate-limit', 'bug-scan', 'security-audit', 'security-review', 'vulnerability-scan', 'code-audit'];
 // </coaltipple-shared: hot-keywords>
 // Match a hot keyword with the SAME stem-vs-whole-word convention as the grader
 // (grade.mjs includesAny): a trailing `*` = STEM (prefix, leading \b only); a bare
@@ -247,6 +392,8 @@ function matchKw(t, list) {
     const stem = raw.endsWith('*');
     const word = (stem ? raw.slice(0, -1) : raw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (!word) continue;
+    // a guarded hyphen form (HOT_GUARDED, generated from keywords.mjs HYPHEN_FORMS) is its own word only: no word char or hyphen before it, and after it neither a word char, a hyphen nor a dot that opens a filename
+    if (HOT_GUARDED.includes(raw)) { if (new RegExp('(?<![\\w-])' + word + '(?![\\w-]|\\.\\w)').test(t)) return true; continue; }
     if (new RegExp('\\b' + word + (stem ? '' : '\\b')).test(t)) return true;
   }
   return false;
@@ -291,7 +438,7 @@ function langLine(cfg) {
 }
 function contract(cfg) {
   return [
-    '[CoalTipple] Model/effort routing active. Before delegating, ensure a valid model-tier ranking exists (it is the alias floor haiku<sonnet<opus<fable + your modelTiers pins; fable = the top rung, a real-money spawn you ASK before using [once/always-this-project/no], else cap at the rung BELOW fable as READ from the ranking, never a hardcoded model; rebuild it via the coaltipple skill if missing/corrupt). Then:',
+    '[CoalTipple] Model/effort routing active on Claude Code only (on any other platform routing is OFF: do the work yourself and spawn nothing). Before delegating, ensure a valid model-tier ranking exists (it is the alias floor haiku<sonnet<opus<fable + your modelTiers pins; fable = the top rung, a real-money spawn you ASK before using [once/always-this-project/no], else cap at the rung BELOW fable as READ from the ranking, never a hardcoded model; rebuild it via the coaltipple skill if missing/corrupt). Then:',
     '- Routing degrades safe on any Claude Code version: an unfamiliar model classifies as a strong tier, a failed spawn falls to the next available, and the platform resolves each alias to its current best model at spawn-time (verified across the 2.1.x line).',
     '- DELEGATE-DOWN a task you can do but is large + cheap, to a lower tier — ONLY with a compact task-contract (goal+constraints+interface+done) AND verify the returned output on merge. Skip it for small tasks (spawn overhead beats the saving).',
     '- ESCALATE-UP a task beyond the current tier for quality. A worker that fails RETURNS its result and the MAIN re-routes. Spawn/fan-out discipline is CoalFace\'s authority, not this contract\'s.',
@@ -352,6 +499,14 @@ function projectConfigNotices() {
     // user-facing failure states what to do next (fix THAT file).
     if (globalReason) {
       lines.push(`[CoalTipple] UNREADABLE: ${globalPath} exists but is not a readable config (${globalReason}); it was skipped — canonical = ${globalPath}`);
+    }
+    // 15b: a candidate the containment check REFUSED (the walk skipped it as if absent) is named, so a link
+    // planted in a cloned repo is never silently walked past. Only a candidate that exists as an entry counts:
+    // a path through a link with nothing behind it is the same as no file and stays silent.
+    for (const c of candidates) {
+      let present = false;
+      try { fs.lstatSync(c); present = true; } catch {} // cheap test first: most candidates are absent, and an absent one needs no realpath walk
+      if (present && containedPath(root, c) === null) lines.push(`[CoalTipple] REFUSED: ${rel(c)} resolves outside this project's own folder (a link, a junction or a differently cased name); it was not read -- replace it with a regular file at ${CANON_REL}.`);
     }
     const candSet = new Set(candidates.map(rel));
     const near = ['coaltipple.json', 'coal/coaltipple.json'];

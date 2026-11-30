@@ -1,7 +1,7 @@
 // Single source of truth for routing keyword GROUPS, organized by major task type.
 // grade.mjs reads KEYWORD_GROUPS directly (each group floors the task grade and may
-// flag sensitive / preserveVoice); the .coaltipple.json `keywords` key overrides or
-// extends these PER GROUP (add/remove a word, change a grade); the conductor's
+// flag sensitive / preserveVoice); the .coaltipple.json `keywords` key EXTENDS
+// these PER GROUP (its words are unioned with the factory list, a built-in grade can be raised but never lowered, and the built-in sensitive/preserveVoice flags cannot be cleared: mergeKeywordGroups in grade.mjs); the conductor's
 // hot-keyword region is SYNCED from the derived HOT5/HOT4 flats below by
 // build-plugin.mjs (edit HERE, never the conductor block — verify.mjs fails on drift).
 // ⚠ The GRADE FLOORS (and sensitive/preserveVoice flags) are RESTATED in prose in
@@ -24,14 +24,14 @@
 export const KEYWORD_GROUPS = {
   // Coding — split by what forces the grade: concurrency/crypto are reasoning-hard
   // (5); security/coding are sensitive (4). crypto/security/coding also never-down.
-  'concurrency': { grade: 5, words: ['concurrency', 'mutex', 'mutexes', 'race condition', 'deadlock', 'deadlocks', 'thread-saf*', 'atomic'] },
+  'concurrency': { grade: 5, words: ['concurrency', 'mutex', 'mutexes', 'race condition', 'race-condition', 'deadlock', 'deadlocks', 'thread-saf*', 'atomic'] },
   'crypto':      { grade: 5, sensitive: true, words: ['crypto', 'cryptograph*', 'timing attack', 'timing-attack', 'constant-time', 'constant time', 'timing-safe', 'side-channel', 'encrypt*', 'decrypt*'] },
-  'security':    { grade: 4, sensitive: true, words: ['oauth', 'authenticat*', 'authoriz*', 'auth bypass', 'sql injection', 'access control', 'permission*', 'secret', 'secrets', 'token', 'tokens', 'password', 'passwords', 'session', 'sessions'] },
-  'coding':      { grade: 4, sensitive: true, words: ['migrat*', 'schema change', 'payment', 'payments', 'billing', 'rate limit', 'optimize query'] },
+  'security':    { grade: 4, sensitive: true, words: ['oauth', 'authenticat*', 'authoriz*', 'auth bypass', 'auth-bypass', 'sql injection', 'sql-injection', 'access control', 'access-control', 'permission*', 'secret', 'secrets', 'token', 'tokens', 'password', 'passwords', 'session', 'sessions'] },
+  'coding':      { grade: 4, sensitive: true, words: ['migrat*', 'schema change', 'schema-change', 'payment', 'payments', 'billing', 'rate limit', 'rate-limit', 'optimize query'] },
 
   // Audit / review — finding REAL issues needs capability; a cheap tier returns a
   // confident shallow all-clear. High-by-DIFFICULTY: route UP, never size-down/floor-self.
-  'audit':       { grade: 4, words: ['bug scan', 'scan for bugs', 'find bugs', 'find all bugs', 'security audit', 'security review', 'vulnerability scan', 'audit the codebase', 'code audit'] },
+  'audit':       { grade: 4, words: ['bug scan', 'bug-scan', 'scan for bugs', 'find bugs', 'find all bugs', 'security audit', 'security-audit', 'security review', 'security-review', 'vulnerability scan', 'vulnerability-scan', 'audit the codebase', 'code audit', 'code-audit'] },
 
   // Math — reasoning-hard proof / derivation.
   'math':      { grade: 5, words: ['mathematical proof', 'formal proof', 'derive equation', 'complexity bound'] },
@@ -59,3 +59,13 @@ export const SENSITIVE = ['auth', 'crypto', 'payment', 'billing', 'migration', '
 
 // Dirs never counted toward grading breadth.
 export const EXCLUDE = ['node_modules', '.git', 'dist', 'vendor', 'build', '.next', 'coverage'];
+
+// The hyphenated spellings added at 1.7.3 for slash-command and slug forms (/security-review, a bug-scan, the race-condition): each is the hyphenated twin of a spaced entry in
+// the SAME group. They are matched as their own word only: never inside a longer hyphenated name, a filename or an HTTP header (x-rate-limit-reset, Access-Control-Allow-Origin,
+// code-audit-report.md). A form matches only when no word character or hyphen sits before it, and none sits after it except a sentence-ending dot (a dot before a word
+// character is a filename). The older hyphenated entries (timing-attack, constant-time, timing-safe, side-channel, thread-saf*) are NOT in this set: they keep the plain
+// whole-word match, because narrowing a crypto flag is not this change's business. grade.mjs matches with this set; the conductor gets it as the generated HOT_GUARDED list.
+export const HYPHEN_FORMS = new Set([
+  'race-condition', 'auth-bypass', 'sql-injection', 'access-control', 'schema-change', 'rate-limit',
+  'bug-scan', 'security-audit', 'security-review', 'vulnerability-scan', 'code-audit',
+]);

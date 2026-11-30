@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // CoalTipple dist build — assemble a CLEAN `plugin/` from source so the Claude Code
-// marketplace serves ONLY the plugin (skills + hooks + commands + manifest), never the
+// marketplace serves ONLY the plugin (skills + hooks + commands + assets + manifest and icon at the root), never the
 // repo's scripts/, platform-configs/ (other-agent install templates), .github/, or docs.
 // Mirrors CoalMine's plugin/ dist; the marketplace.json `source` points at ./plugin.
 // Run after editing skills/hooks/commands/plugin.json — `verify.mjs` FAILs on drift.
@@ -9,7 +9,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isMainModule } from './lib/is-main.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(repo, 'plugin');
@@ -20,6 +21,8 @@ const dist = path.join(repo, 'plugin');
 // at the repo root and points here).
 export const DIST_ITEMS = [
   path.join('.claude-plugin', 'plugin.json'),
+  'icon.png', // 29mj, moved to the plugin root in 29mr: the listing icon (the manifest key is ./icon.png); a binary, compared byte for byte, never EOL-normalized
+  'assets', // 29mj: assets/logo.svg, the same tile as an SVG (no manifest key names it in this room)
   'skills',
   'hooks',
   'commands',
@@ -67,22 +70,27 @@ export function buildDist(distRoot = dist) {
 // Every source file under DIST_ITEMS must exist in distRoot AND match byte-for-byte, distRoot
 // must hold nothing under those items without a source (orphan), AND no top-level entry may
 // exist that no DIST_ITEM accounts for (the cruft guard). Returns [] when in sync.
-export function checkDist(distRoot = dist) {
+// A symbolic link or junction met under a DIST_ITEM, on either side, is a failure line and is never descended: the walk
+// uses lstat, so a directory link that points back up the tree cannot be followed until the path runs out. `srcRoot`
+// defaults to this repo; a test passes a scratch tree.
+export function checkDist(distRoot = dist, srcRoot = repo) {
   const out = [];
-  const filesUnder = (root, rel) => {
+  const filesUnder = (root, rel, side) => {
     const abs = path.join(root, rel);
-    if (!fs.existsSync(abs)) return [];
-    if (fs.statSync(abs).isDirectory()) return fs.readdirSync(abs).flatMap((n) => filesUnder(root, path.join(rel, n)));
+    let st;
+    try { st = fs.lstatSync(abs); } catch { return []; } // absent
+    if (st.isSymbolicLink()) { out.push(`link in ${side}: ${rel}`); return []; }
+    if (st.isDirectory()) return fs.readdirSync(abs).flatMap((n) => filesUnder(root, path.join(rel, n), side));
     return [rel];
   };
   for (const item of DIST_ITEMS) {
-    for (const rel of filesUnder(repo, item)) {
+    for (const rel of filesUnder(srcRoot, item, 'plugin source')) {
       const d = path.join(distRoot, rel);
       if (!fs.existsSync(d)) out.push(`missing in plugin/: ${rel}`);
-      else if (!filesMatch(path.join(repo, rel), d)) out.push(`stale in plugin/: ${rel}`);
+      else if (!filesMatch(path.join(srcRoot, rel), d)) out.push(`stale in plugin/: ${rel}`);
     }
-    for (const rel of filesUnder(distRoot, item)) {
-      if (!fs.existsSync(path.join(repo, rel))) out.push(`orphan in plugin/ (no source): ${rel}`);
+    for (const rel of filesUnder(distRoot, item, 'plugin/')) {
+      if (!fs.existsSync(path.join(srcRoot, rel))) out.push(`orphan in plugin/ (no source): ${rel}`);
     }
   }
   // A top-level entry the dist carries that no DIST_ITEM accounts for (e.g. a hand-added
@@ -96,13 +104,13 @@ export function checkDist(distRoot = dist) {
   return out;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   if (process.argv.includes('--check')) {
     const f = checkDist();
     if (f.length) { console.error('plugin/ dist OUT OF SYNC:\n' + f.map((x) => '  ' + x).join('\n') + '\n-> run: node scripts/build-dist.mjs'); process.exit(1); }
     console.log('plugin/ dist in sync with source.');
   } else {
     buildDist();
-    console.log('plugin/ dist built (skills + hooks + commands + plugin.json) from source.');
+    console.log('plugin/ dist built (skills + hooks + commands + assets + plugin.json + icon) from source.');
   }
 }

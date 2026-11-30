@@ -6,7 +6,7 @@
 // test in this room). Copies the whole repo into a tmp dir (verify.mjs's own
 // `repo` is derived from its OWN file location, so the copy must be self-contained)
 // and spawns the real script -- never imports its internals.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,7 +18,16 @@ import { escapeRegExp } from './lib/regex-escape.mjs';
 const SPAWN_TIMEOUT_MS = 30000; // every test spawn is bounded (testing.md: a finite clock); local git on a fixture repo, normally well under 5 s
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERIFY_ITEMS = ['skills', 'hooks', 'commands', 'platform-configs', '.claude-plugin', 'plugin', 'scripts', 'CHANGELOG.md'];
+// T-G (14a): the roots verify.mjs's NO-GIT fallback treats as tracked (PC_OUR_ROOTS_FALLBACK). The fixture below has no .git, so verify.mjs resolves a citation
+// against THAT set; a copy that omits one of them makes a true citation FAIL here while it passes on the real repo (a fact held in two places). The copy list is
+// therefore built from the same literal, read from verify.mjs itself; an unreadable or empty literal fails the file loudly instead of narrowing the copy.
+const FALLBACK_ROOTS = (() => {
+  const m = /PC_OUR_ROOTS_FALLBACK = new Set\(\[([^\]]*)\]\)/.exec(fs.readFileSync(path.join(repo, 'scripts', 'verify.mjs'), 'utf8'));
+  const roots = m ? [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : [];
+  if (!roots.length) throw new Error('verify.test.mjs: cannot read PC_OUR_ROOTS_FALLBACK from verify.mjs -- update this extraction');
+  return roots;
+})();
+const VERIFY_ITEMS = [...new Set(['skills', 'hooks', 'commands', 'platform-configs', '.claude-plugin', 'plugin', 'scripts', 'CHANGELOG.md', 'icon.png', ...FALLBACK_ROOTS])]; // icon.png (29mr): a DIST_ITEM at the plugin root, so the copy needs its source or the dist check names plugin/icon.png an orphan
 // The four root docs config-keys.mjs declares as mandatory mdFiles/keyTables/
 // pointer-check surfaces (README/SECURITY/CONTRIBUTING/PRIVACY) -- board #64's own
 // VERIFY_ITEMS list omits them (that check never reads them), but PR24 #13 turned an
@@ -57,6 +66,105 @@ test('verify.mjs negative path: an over-cap .claude-plugin/plugin.json descripti
   }
 });
 
+// 29a: a value the gate prints from a file a contributor controls must not be able to start an output line of its own. The planted words
+// are neutral on purpose: the leg asserts on the SHAPE of the output (a line that begins with the planted text), not on a spoofed verdict.
+const PLANT = 'FAIL planted line';
+// Plants a fixture entry right after the first opening brace of a config text, by index: the position is the intent, so no string pattern is replaced.
+const plantAfterFirstBrace = (text, entry) => { const i = text.indexOf('{'); return text.slice(0, i + 1) + entry + text.slice(i + 1); };
+const startsAPlantedLine = (out) => out.split('\n').some((l) => l.replace(/^ +/, '').startsWith(PLANT));
+function verifyWithPlugin(mutate) {
+  const tmp = mkSandbox();
+  try {
+    const p = path.join(tmp, '.claude-plugin', 'plugin.json');
+    const pj = JSON.parse(fs.readFileSync(p, 'utf8'));
+    mutate(pj);
+    fs.writeFileSync(p, JSON.stringify(pj, null, 2) + '\n', 'utf8');
+    return runVerify(tmp);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+test('verify.mjs: a plugin.json name holding a line break never starts an output line (29a)', () => {
+  const r = verifyWithPlugin((pj) => { pj.name = 'coaltipple\n  ' + PLANT; });
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(startsAPlantedLine(r.stdout), false, `a raw line break from the value reached the output:\n${r.stdout}`);
+  assert.ok(r.stdout.includes('plugin.json name = ' + JSON.stringify('coaltipple\n  ' + PLANT)), 'the value is printed as one JSON string');
+});
+
+test('verify.mjs: a plugin.json version holding a line break never starts an output line (29a)', () => {
+  const r = verifyWithPlugin((pj) => { pj.version = '9.9.9\n  ' + PLANT; });
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(startsAPlantedLine(r.stdout), false, `a raw line break from the value reached the output:\n${r.stdout}`);
+  assert.ok(r.stdout.includes('plugin.json version ' + JSON.stringify('9.9.9\n  ' + PLANT) + ' not semver'), 'the value is printed as one JSON string');
+});
+
+test('verify.mjs: a factory config key holding a line break never starts an output line (29a)', () => {
+  const tmp = mkSandbox();
+  try {
+    const p = path.join(tmp, 'platform-configs', '.coaltipple.json');
+    const text = fs.readFileSync(p, 'utf8');
+    const key = JSON.stringify('zz\n  ' + PLANT);
+    fs.writeFileSync(p, plantAfterFirstBrace(text, '\n  ' + key + ': 1,'), 'utf8');
+    const r = runVerify(tmp);
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(startsAPlantedLine(r.stdout), false, `a raw line break from the key reached the output:\n${r.stdout}`);
+    assert.ok(r.stdout.includes('key ' + key + ' not in schema'), 'the key is printed as one JSON string');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('verify.mjs: a plugin.json that fails to parse with a line break in its quoted text never starts an output line (29a)', () => {
+  const tmp = mkSandbox();
+  try {
+    // JSON.parse quotes the start of a text that opens with a bad token, line break included.
+    fs.writeFileSync(path.join(tmp, '.claude-plugin', 'plugin.json'), '\n' + PLANT + '}', 'utf8');
+    const r = runVerify(tmp);
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(startsAPlantedLine(r.stdout), false, `a raw line break from the parse error reached the output:\n${r.stdout}`);
+    assert.match(r.stdout, /plugin manifest: .*\\n/, 'the parse error is on one line with its break written out');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// 29a bounce 1 (L-1): a terminal control, a C1 control or a Unicode line separator in a printed value must not reach the output raw either. Every character
+// is built from its code, never typed, so this file holds no raw control. JSON.stringify leaves C1 and U+2028 raw; flat() writes them out as visible escapes.
+test('verify.mjs: a planted ESC, C1 control and U+2028 in a printed value or a parse error never reach the output raw (29a bounce 1)', () => {
+  const ESC = String.fromCharCode(0x1b);
+  const CSI = String.fromCharCode(0x9b);
+  const LS = String.fromCharCode(0x2028);
+  const planted = 'coaltipple' + ESC + '[2K' + CSI + 'x' + LS + 'y';
+  const named = verifyWithPlugin((pj) => { pj.name = planted; });
+  const raw = (out) => [ESC, CSI, LS].filter((c) => out.includes(c)).map((c) => c.charCodeAt(0).toString(16));
+  assert.equal(named.status, 1, named.stdout);
+  assert.deepEqual(raw(named.stdout), [], 'the planted name reached the output with raw controls');
+  assert.ok(named.stdout.includes('\\u001b') && named.stdout.includes('\\u009b') && named.stdout.includes('\\u2028'), 'the controls are written out as visible escapes');
+  const tmp = mkSandbox();
+  try {
+    fs.writeFileSync(path.join(tmp, '.claude-plugin', 'plugin.json'), ESC + '[2K' + CSI + LS + 'x}', 'utf8'); // JSON.parse quotes the start of this text in its message
+    const parsed = runVerify(tmp);
+    assert.equal(parsed.status, 1, parsed.stdout);
+    assert.deepEqual(raw(parsed.stdout), [], 'the parse error reached the output with raw controls');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// 29a bounce 2 (R-1): validateValue() quotes a modelTiers tier name from the factory config in its message, and the gate printed that message as it came. The tier name
+// below holds an ESC and a U+2028 written as JSON escapes (the backslash and every character built from codes, never typed).
+test('verify.mjs: a modelTiers tier name with ESC and U+2028 in the factory config never reaches the output raw (29a bounce 2)', () => {
+  const ESC = String.fromCharCode(0x1b);
+  const LS = String.fromCharCode(0x2028);
+  const BS = String.fromCharCode(92);
+  const tmp = mkSandbox();
+  try {
+    const p = path.join(tmp, 'platform-configs', '.coaltipple.json');
+    const text = fs.readFileSync(p, 'utf8');
+    const tier = 'x' + BS + 'u001b[2K' + BS + 'u2028 planted';
+    fs.writeFileSync(p, plantAfterFirstBrace(text, '\n  "modelTiers": { "' + tier + '": "m" },'), 'utf8');
+    const r = runVerify(tmp);
+    assert.equal(r.status, 1, r.stdout);
+    assert.ok(r.stdout.includes('unknown tier'), 'the schema message for the planted tier is in the output: ' + JSON.stringify(r.stdout.split('\n').filter((l) => l.includes('modelTiers'))));
+    assert.equal(r.stdout.includes(ESC), false, 'a raw ESC reached the output');
+    assert.equal(r.stdout.includes(LS), false, 'a raw U+2028 reached the output');
+    assert.ok(r.stdout.includes(BS + 'u001b') && r.stdout.includes(BS + 'u2028'), 'the controls are written out as visible escapes');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test('verify.mjs pointer-check pass line: the printed surface count matches the ACTUAL walked set (CWK-078, CoalHearth-class -- a typed number the instrument does not produce)', () => {
   // Spawns the REAL verify.mjs against the REAL repo, no sandbox -- the pointer-check block
   // reads README/SECURITY/CONTRIBUTING/PRIVACY, none of which VERIFY_ITEMS above copies (that
@@ -88,25 +196,104 @@ test('verify.mjs pointer-check pass line: the printed surface count matches the 
 // (findings-back MEDIUM-2). Needs its own git-initialised sandbox (VERIFY_ITEMS above
 // omits README/SECURITY/CONTRIBUTING/PRIVACY and .gitignore -- board #64's narrower
 // scope) since the property under test is specifically about a GITIGNORED root.
+// 17e (UMB3-039 practice 1): the git baseline is built ONCE per file run, lazily at the first call, and every case gets its own copy (.git included). It used to run
+// git init, three config calls, add and commit for each of the five callers; the copy costs no git spawn. A case that mutates its sandbox mutates its own copy only.
+let gitBaseline = null;
+const gitIn = (cwd, args) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, env: gitEnv(path.dirname(cwd)) });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr || r.error?.message}`);
+  return r.stdout;
+};
+// 18a (LOW-1 of the 17e INSPECT): a run killed as a tree never reaches the after() above and leaves its baseline in the temp folder. Each file run therefore sweeps
+// the STALE ones before it builds its own. A narrow delete (AGENTS.md DURABLE DATA): only a direct child of the realpath'd root, named with the prefix, a real
+// directory by lstat (a link is never followed), whose realpath parent is the root, older than the bound, and not this run's own baseline. Anything that fails a
+// check is skipped; nothing here throws. The root, clock and bound are arguments so a test points it at a sandbox root.
+const BASELINE_PREFIX = 'ct-verify-baseline-';
+// 30 min: a live run of this file takes ~66-102 s here (n = 5, 17e), so a second session's fresh baseline is far inside the bound and is never touched; the wave
+// runner's per-file clock (scripts/lib/test-suite.mjs) bounds a live run well below it too.
+const BASELINE_MAX_AGE_MS = 30 * 60 * 1000;
+function sweepStaleBaselines(root, now, maxAgeMs, keep) {
+  const removed = [];
+  let realRoot;
+  let names;
+  try {
+    realRoot = fs.realpathSync.native(root);
+    names = fs.readdirSync(realRoot);
+  } catch { return removed; /* an unreadable root is nothing to sweep */ }
+  let realKeep = null;
+  try { if (keep) realKeep = fs.realpathSync.native(keep); } catch { /* a missing own baseline cannot be in the way */ }
+  for (const name of names) {
+    if (!name.startsWith(BASELINE_PREFIX)) continue;
+    try {
+      const candidate = path.join(realRoot, name);
+      const st = fs.lstatSync(candidate);
+      if (!st.isDirectory()) continue;
+      const realCandidate = fs.realpathSync.native(candidate);
+      if (path.dirname(realCandidate) !== realRoot || realCandidate === realKeep) continue;
+      if (now - st.mtimeMs <= maxAgeMs) continue;
+      fs.rmSync(candidate, { recursive: true, force: true });
+      removed.push(name);
+    } catch { /* a candidate that fails any check or the delete is skipped, never thrown on */ }
+  }
+  return removed;
+}
+function gitBaselineDir() {
+  if (gitBaseline) return gitBaseline;
+  try { sweepStaleBaselines(os.tmpdir(), Date.now(), BASELINE_MAX_AGE_MS, gitBaseline); } catch { /* a sweep problem never fails the suite */ }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-verify-baseline-'));
+  try {
+    for (const item of VERIFY_ITEMS) fs.cpSync(path.join(repo, item), path.join(dir, item), { recursive: true });
+    for (const f of ['README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'PRIVACY.md', '.gitignore']) {
+      fs.copyFileSync(path.join(repo, f), path.join(dir, f));
+    }
+    gitIn(dir, ['init', '-q', '-b', 'main']);
+    gitIn(dir, ['config', 'user.email', 'test@test.invalid']);
+    gitIn(dir, ['config', 'user.name', 'Test']);
+    gitIn(dir, ['config', 'commit.gpgsign', 'false']);
+    gitIn(dir, ['add', '-A']);
+    gitIn(dir, ['commit', '-q', '-m', 'baseline']);
+  } catch (e) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+  gitBaseline = dir;
+  return dir;
+}
+after(() => { if (gitBaseline) fs.rmSync(gitBaseline, { recursive: true, force: true }); });
 function mkGitSandbox() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-verify-nonlocal-'));
-  for (const item of VERIFY_ITEMS) fs.cpSync(path.join(repo, item), path.join(tmp, item), { recursive: true });
-  for (const f of ['README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'PRIVACY.md', '.gitignore']) {
-    fs.copyFileSync(path.join(repo, f), path.join(tmp, f));
+  try {
+    fs.cpSync(gitBaselineDir(), tmp, { recursive: true });
+  } catch (e) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw e;
   }
-  const git = (args) => {
-    const r = spawnSync('git', args, { cwd: tmp, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, env: gitEnv(path.dirname(tmp)) });
-    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr || r.error?.message}`);
-    return r.stdout;
-  };
-  git(['init', '-q', '-b', 'main']);
-  git(['config', 'user.email', 'test@test.invalid']);
-  git(['config', 'user.name', 'Test']);
-  git(['config', 'commit.gpgsign', 'false']);
-  git(['add', '-A']);
-  git(['commit', '-q', '-m', 'baseline']);
-  return { tmp, git };
+  return { tmp, git: (args) => gitIn(tmp, args) };
 }
+
+test('verify.mjs fixtures: a commit made in one git sandbox copy is absent from a second copy and from the baseline (17e)', () => {
+  const a = mkGitSandbox();
+  const b = mkGitSandbox();
+  try {
+    const base = gitBaselineDir();
+    const head = (cwd) => gitIn(cwd, ['rev-parse', 'HEAD']).trim();
+    const h0 = head(base);
+    assert.equal(head(a.tmp), h0, 'a copy starts at the baseline commit');
+    assert.equal(head(b.tmp), h0, 'a second copy starts at the baseline commit');
+    fs.writeFileSync(path.join(a.tmp, 'only-in-a.txt'), 'a\n');
+    a.git(['add', '-A']);
+    a.git(['commit', '-q', '-m', 'only in a']);
+    assert.notEqual(head(a.tmp), h0, 'the commit landed in copy a');
+    assert.equal(head(b.tmp), h0, 'copy b did not move');
+    assert.equal(head(base), h0, 'the baseline did not move');
+    assert.equal(fs.existsSync(path.join(b.tmp, 'only-in-a.txt')), false, 'the file is absent from copy b');
+    assert.equal(gitIn(b.tmp, ['ls-files', 'only-in-a.txt']).trim(), '', 'and untracked by copy b');
+    assert.equal(gitIn(base, ['ls-files', 'only-in-a.txt']).trim(), '', 'and by the baseline');
+  } finally {
+    fs.rmSync(a.tmp, { recursive: true, force: true });
+    fs.rmSync(b.tmp, { recursive: true, force: true });
+  }
+});
 
 test('verify.mjs pointer check: an extensionless citation under a gitignored root is checked NON-LOCALLY, not exempt (CWK-079)', () => {
   // Plants land on SECURITY.md/CONTRIBUTING.md -- root-level surfaces whose pcSurfaces
@@ -318,7 +505,8 @@ test('verify.mjs: an ambient poisoned GIT_DIR never redirects this gate\'s own g
     assert.equal(r.status, 0, `the sandboxed gate must still PASS -- gitEnv() must not have broken its own git use, got:\n${r.stdout}${r.stderr}`);
     assert.doesNotMatch(r.stdout, /\(0 checked/,
       'the poisoned GIT_DIR must not have starved pointer-check down to zero citations checked');
-    assert.doesNotMatch(r.stdout, /0 ourRoots -- git-derived/,
+    // 29mj: the digit guard keeps '10 ourRoots' (the room now has ten top-level roots, assets/ among them) from matching '0 ourRoots'; the assertion still fails on a real zero.
+    assert.doesNotMatch(r.stdout, /(?<![0-9])0 ourRoots -- git-derived/,
       'the poisoned GIT_DIR must not have derived ourRoots from the DECOY repo\'s empty tree');
     assert.match(r.stdout, /\d+ ourRoots -- git-derived/,
       'ourRoots must still be git-derived from the SANDBOX (tmp), not silently degraded to the no-git fallback');
@@ -372,3 +560,144 @@ for (const file of ['configure.mjs', 'install.mjs']) {
     }
   });
 }
+
+// E2-4 class (14a): the conductor's INLINED containment block must equal scripts/lib/contain.mjs, and both project writers must import containedProjectPath.
+test('verify.mjs containment sync (14a): a drifted conductor copy of the containment block FAILs the gate by name', () => {
+  const tmp = mkSandbox();
+  try {
+    const target = path.join(tmp, 'hooks', 'coaltipple-conductor.js');
+    const src = fs.readFileSync(target, 'utf8');
+    const mutated = src.replace("if (parent === cur) return null;", "if (parent === cur) return cur;"); // a weaker fail-closed branch in the hook's copy only
+    assert.notEqual(mutated, src, "the patch target is no longer in the conductor's containment block -- update this test");
+    fs.writeFileSync(target, mutated, 'utf8');
+    const r = runVerify(tmp);
+    assert.equal(r.status, 1, 'a conductor containment block that differs from contain.mjs must FAIL the gate');
+    assert.match(r.stdout, /FAIL hooks\/coaltipple-conductor\.js containment block DRIFTED from scripts\/lib\/contain\.mjs/, `the FAIL line names the hook:\n${r.stdout}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+for (const file of ['configure.mjs', 'install.mjs']) {
+  test(`verify.mjs containment sync (14a): ${file} no longer importing containedProjectPath FAILs the gate by name`, () => {
+    const tmp = mkSandbox();
+    try {
+      const target = path.join(tmp, 'scripts', file);
+      const src = fs.readFileSync(target, 'utf8');
+      const mutated = src.replace(/(import\s*\{[^}]*)\bcontainedProjectPath\b/, '$1containedProjectPathX');
+      assert.notEqual(mutated, src, `the containedProjectPath import is no longer in ${file} -- update this test's patch target`);
+      fs.writeFileSync(target, mutated, 'utf8');
+      const r = runVerify(tmp);
+      assert.equal(r.status, 1, 'a writer that stopped importing the containment helper must FAIL the gate');
+      assert.match(r.stdout, new RegExp(`FAIL ${escapeRegExp(file)} no longer imports containedProjectPath`), `the FAIL line names ${file}:\n${r.stdout}`);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+}
+
+// T-G (14a, INSPECT M-1 of the 09b round): the no-git fallback ourRoots in verify.mjs names `.github` and `.githooks`, so a TRUE tracked citation under either
+// resolves against the tree. The fixture copy used to omit both, which made such a citation FAIL in the sandbox while it passes on the real repo (a fact held in
+// two places: a doc-writer had to drop a real path). The copy is now built from the SAME fallback set, read from verify.mjs itself.
+test('verify.mjs pointer-check (T-G): a backticked citation of a tracked .github/ file and a .githooks/ file PASSES in the no-git fixture', () => {
+  const tmp = mkSandbox();
+  try {
+    const f = path.join(tmp, 'CONTRIBUTING.md');
+    fs.appendFileSync(f, '\nCanon files: `.github/workflows/create-release.yml` and `.githooks/pre-commit`.\n');
+    const r = runVerify(tmp);
+    assert.equal(r.status, 0, `a true tracked citation under .github/ or .githooks/ must PASS in the fixture, got:\n${r.stdout}${r.stderr}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// T-D (e2 row 16, 15b): the git-derived roots must come from `git ls-files -z`. Without -z git QUOTES a path holding a non-ASCII byte
+// (core.quotePath), so a tracked top-level directory called "dir" + e-acute derived as the quoted spelling, and the self-check that
+// compares derived roots with the no-git fallback named that spelling in its FAIL line. With -z the root derives as itself.
+test('verify.mjs: a tracked top-level directory with a non-ASCII name derives as itself, not as git\'s quoted spelling (T-D)', () => {
+  const { tmp, git } = mkGitSandbox();
+  try {
+    const name = 'dir' + String.fromCharCode(0xe9);
+    fs.mkdirSync(path.join(tmp, name));
+    fs.writeFileSync(path.join(tmp, name, 'x.txt'), 'x\n');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'a non-ASCII top-level root']);
+    const r = runVerify(tmp);
+    const out = r.stdout + r.stderr;
+    assert.ok(out.includes(`'${name}' is a tracked top-level root`), `the root must be named as itself:\n${out}`);
+    assert.ok(!out.includes(String.fromCharCode(92) + '303'), `git's quoted octal spelling leaked into the derivation:\n${out}`);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// 18a legs for sweepStaleBaselines(): one behaviour per test; only the link leg can skip (capability-probed, visible).
+const mkSweepRoot = (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-verify-sweep-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+};
+const plantDir = (root, name, ageMs, now) => {
+  const dir = path.join(root, name);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'marker.txt'), 'x\n');
+  const when = new Date(now - ageMs);
+  fs.utimesSync(dir, when, when);
+  return dir;
+};
+const SWEEP_NOW = Date.UTC(2026, 9, 18, 12, 0, 0);
+
+test('baseline sweep: a STALE ct-verify-baseline-* directory under the root is removed (18a)', (t) => {
+  const root = mkSweepRoot(t);
+  const stale = plantDir(root, BASELINE_PREFIX + 'stale', BASELINE_MAX_AGE_MS + 60000, SWEEP_NOW);
+  const removed = sweepStaleBaselines(root, SWEEP_NOW, BASELINE_MAX_AGE_MS, null);
+  assert.deepEqual(removed, [BASELINE_PREFIX + 'stale']);
+  assert.equal(fs.existsSync(stale), false, 'the stale baseline is gone');
+});
+
+test('baseline sweep: a FRESH ct-verify-baseline-* directory (younger than the bound) is kept (18a)', (t) => {
+  const root = mkSweepRoot(t);
+  const fresh = plantDir(root, BASELINE_PREFIX + 'fresh', BASELINE_MAX_AGE_MS - 60000, SWEEP_NOW);
+  assert.deepEqual(sweepStaleBaselines(root, SWEEP_NOW, BASELINE_MAX_AGE_MS, null), []);
+  assert.equal(fs.existsSync(path.join(fresh, 'marker.txt')), true, 'a second session\'s live baseline survives');
+});
+
+test('baseline sweep: a foreign folder (another prefix), however old, is kept (18a)', (t) => {
+  const root = mkSweepRoot(t);
+  const foreign = plantDir(root, 'someone-elses-' + BASELINE_PREFIX, BASELINE_MAX_AGE_MS * 100, SWEEP_NOW);
+  const other = plantDir(root, 'ct-verify-nonlocal-old', BASELINE_MAX_AGE_MS * 100, SWEEP_NOW);
+  assert.deepEqual(sweepStaleBaselines(root, SWEEP_NOW, BASELINE_MAX_AGE_MS, null), []);
+  assert.equal(fs.existsSync(foreign), true);
+  assert.equal(fs.existsSync(other), true, 'the sibling fixture prefix is not this sweep\'s');
+});
+
+test('baseline sweep: a FILE named with the prefix is kept (18a)', (t) => {
+  const root = mkSweepRoot(t);
+  const file = path.join(root, BASELINE_PREFIX + 'file');
+  fs.writeFileSync(file, 'x\n');
+  const when = new Date(SWEEP_NOW - BASELINE_MAX_AGE_MS * 10);
+  fs.utimesSync(file, when, when);
+  assert.deepEqual(sweepStaleBaselines(root, SWEEP_NOW, BASELINE_MAX_AGE_MS, null), []);
+  assert.equal(fs.existsSync(file), true);
+});
+
+test('baseline sweep: the run\'s own baseline is never removed, even when it reads stale (18a)', (t) => {
+  const root = mkSweepRoot(t);
+  const own = plantDir(root, BASELINE_PREFIX + 'own', BASELINE_MAX_AGE_MS * 10, SWEEP_NOW);
+  assert.deepEqual(sweepStaleBaselines(root, SWEEP_NOW, BASELINE_MAX_AGE_MS, own), []);
+  assert.equal(fs.existsSync(own), true);
+});
+
+test('baseline sweep: a LINK named with the prefix is not followed and its target survives (18a)', (t) => {
+  const root = mkSweepRoot(t);
+  const targetRoot = mkSweepRoot(t);
+  const target = plantDir(targetRoot, 'precious', BASELINE_MAX_AGE_MS * 10, SWEEP_NOW);
+  const link = path.join(root, BASELINE_PREFIX + 'link');
+  try {
+    fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (e) {
+    t.skip('cannot create a directory link here (' + (e.code || e.message) + ')');
+    return;
+  }
+  try { const old = new Date(SWEEP_NOW - BASELINE_MAX_AGE_MS * 10); fs.lutimesSync(link, old, old); } catch { /* the link's own age is not what the leg proves */ }
+  sweepStaleBaselines(root, SWEEP_NOW, BASELINE_MAX_AGE_MS, null);
+  assert.equal(fs.existsSync(path.join(target, 'marker.txt')), true, 'the link target was not deleted through the link');
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true, 'the link itself was not replaced or followed');
+});

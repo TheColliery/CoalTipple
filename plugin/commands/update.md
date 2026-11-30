@@ -2,7 +2,9 @@
 description: CoalTipple self-update — check for a newer CoalTipple version and offer to apply it, or set how updates are handled
 ---
 
-CoalTipple keeps itself current through the conductor (session start), gated by `.coaltipple.json` `updateMode` (ask | auto | remind | off, default ask) and throttled to once per `updateCheckDays` (default 14). Self-update is independent of routing (`enableRouting` / `mode`) — its own off-switch is `updateMode: off`. This command is the agent procedure each mode triggers — and a manual entry point. Always answer in the user's language; offer choices via your question tool; never spend tokens or change config without a chosen option.
+CoalTipple keeps itself current through the conductor (session start), gated by `.coaltipple.json` `updateMode` (ask | auto | remind | off, default ask) and throttled to once per `updateCheckDays` (default 14). Self-update runs only while routing is on: routing off (`enableRouting: false`, `mode: "off"` or `disableRouting: ["all"]`) silences the whole conductor, self-update included, and no stamp is written; with routing on, its own off-switch is `updateMode: off`. This command is the agent procedure each mode triggers — and a manual entry point. Always answer in the user's language; offer choices via your question tool; never spend tokens or change config without a chosen option.
+
+Before choosing a section below, read `updateMode` and the routing off-states named above from both the global `.coaltipple.json` and the project one: a project value may only lower `updateMode` below the global's (toward `off`: `auto`, `ask`, `remind`, `off`), or below `ask` when the global sets none, never raise it, and with none set the mode is **ask**; if a routing off-state holds, routing is off and there is no update activity: say so and stop.
 
 **ask** — present the 3-way choice via your question tool:
 - **auto** — the agent web-checks on a ~`updateCheckDays` cadence and offers updates (~1-2K tokens/check).
@@ -10,7 +12,7 @@ CoalTipple keeps itself current through the conductor (session start), gated by 
 - **off** — no reminders.
 
 Save the pick (no forced check — the chosen mode drives future sessions):
-`node scripts/configure.mjs --updateMode <auto|remind|off>` (run from the CoalTipple repo, or wherever `.coaltipple.json` lives).
+set `updateMode` (`auto`, `remind` or `off`) directly in the GLOBAL config file `~/.claude/.coaltipple.json` (the one under `CLAUDE_CONFIG_DIR` if that is set) with your edit tool; an installed plugin has no `scripts/`. In a source checkout of CoalTipple, `node scripts/configure.mjs --updateMode <auto|remind|off>` does the same.
 
 **auto** (the version CHECK — the only token spend, standing-consented):
 1. Get the latest published tag (graceful — never assume git/network is present):

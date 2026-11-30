@@ -3,7 +3,7 @@
 // sandboxes BOTH layers: a throwaway `home` (whose .claude/.coaltipple.json is the
 // GLOBAL file) and a throwaway `cwd` (whose .claude/.coaltipple.json is the PROJECT file),
 // so a real machine config can never leak in.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,6 +17,11 @@ import { loadMergedConfig, globalConfigPath, globalStateDir, oldGlobalStateDir, 
 // sets/restores it deliberately (its own property under test) and is left alone;
 // every OTHER test in this file must never see it.
 delete process.env.CLAUDE_CONFIG_DIR;
+
+// The UMB-133 walk legs below read the PROJECT tier. They pass this EMPTY home, never the project dir: <home>/.claude/.coaltipple.json is the GLOBAL path and is
+// also LEGACY-1's shape, so `home: cwd` let the global read satisfy a project-tier assertion (T-C row 9, 15b).
+const EMPTY_HOME = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-empty-home-'));
+after(() => fs.rmSync(EMPTY_HOME, { recursive: true, force: true }));
 
 // Build a sandbox with optional global/project file bodies; returns { home, cwd }.
 function sandbox({ global, project } = {}) {
@@ -333,10 +338,17 @@ for (const [label, rel] of [['LEGACY-1 (.claude/.coaltipple.json)', ['.claude', 
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, JSON.stringify({ qualityBar: 77 }), 'utf8');
       assert.equal(projectConfigPath(cwd), file);
-      assert.equal(loadMergedConfig({ cwd, home: cwd }).qualityBar, 77, 'the value is read through the cascade, not just the path resolved');
+      assert.equal(loadMergedConfig({ cwd, home: EMPTY_HOME }).qualityBar, 77, 'the value is read through the cascade, not just the path resolved');
     } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
   });
 }
+
+test('UMB-133 walk control (T-C row 9): with an empty home and no project file the project tier contributes nothing', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-proj-'));
+  try {
+    assert.equal(loadMergedConfig({ cwd, home: EMPTY_HOME }).qualityBar, undefined);
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+});
 
 test('UMB-133 walk: canonical wins over BOTH legacies; LEGACY-1 wins over LEGACY-2; first EXISTING file wins', () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-proj-'));
@@ -344,11 +356,11 @@ test('UMB-133 walk: canonical wins over BOTH legacies; LEGACY-1 wins over LEGACY
     const [canon, , , legacy1, legacy2] = projectConfigCandidates(cwd);
     for (const f of [legacy2, legacy1]) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify({ qualityBar: f === legacy1 ? 11 : 22 }), 'utf8'); }
     assert.equal(projectConfigPath(cwd), legacy1, 'legacy-1 beats legacy-2');
-    assert.equal(loadMergedConfig({ cwd, home: cwd }).qualityBar, 11);
+    assert.equal(loadMergedConfig({ cwd, home: EMPTY_HOME }).qualityBar, 11);
     fs.mkdirSync(path.dirname(canon), { recursive: true });
     fs.writeFileSync(canon, JSON.stringify({ qualityBar: 99 }), 'utf8');
     assert.equal(projectConfigPath(cwd), canon, 'canonical beats both legacies');
-    assert.equal(loadMergedConfig({ cwd, home: cwd }).qualityBar, 99);
+    assert.equal(loadMergedConfig({ cwd, home: EMPTY_HOME }).qualityBar, 99);
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });
 
@@ -360,7 +372,7 @@ test('UMB-133 walk: an existing-but-CORRUPT candidate STOPS the walk -- a valid 
     fs.writeFileSync(canon, '{ this is not json', 'utf8');
     fs.writeFileSync(legacy2, JSON.stringify({ qualityBar: 55 }), 'utf8');
     assert.equal(projectConfigPath(cwd), canon, 'the corrupt canonical still wins the walk');
-    assert.equal(loadMergedConfig({ cwd, home: cwd }).qualityBar, undefined, 'and contributes nothing -- it does NOT fall through to the legacy below it');
+    assert.equal(loadMergedConfig({ cwd, home: EMPTY_HOME }).qualityBar, undefined, 'and contributes nothing -- it does NOT fall through to the legacy below it');
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });
 
@@ -617,4 +629,81 @@ test('moveLegacyAside: a failed move (source gone) leaves NO placeholder litter 
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   assert.throws(() => moveLegacyAside(path.join(dir, '.coaltipple.json')), /ENOENT/);
   assert.deepEqual(fs.readdirSync(dir), [], 'the exclusive-create placeholder is removed when the rename fails');
+});
+
+// 15b item 6 (L-3(a), node/runtime.md section 5 MUST): a rename that fails because the destination is held open (Windows EPERM/EBUSY) is RETRIED a bounded
+// number of times and then fails LOUD with the old file kept and the temp removed. It never falls back to an in-place write of the live path.
+// The seam is the module's own fs.renameSync call, patched in process (the convention of the legs above); no real held file is involved.
+function withRename(fake, fn) {
+  const real = fs.renameSync;
+  fs.renameSync = fake;
+  try { return fn(); } finally { fs.renameSync = real; }
+}
+const heldErr = (code) => Object.assign(new Error(`simulated ${code}: the destination is held open`), { code });
+
+test('writeConfigAtomic (L-3a): a rename that keeps failing with EPERM/EBUSY throws, leaves the destination byte-for-byte unchanged, and leaves no temp file', () => {
+  for (const code of ['EPERM', 'EBUSY']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-atomic-'));
+    try {
+      const configPath = path.join(dir, '.coaltipple.json');
+      const oldContent = '{"mode":"auto"}\n';
+      fs.writeFileSync(configPath, oldContent, 'utf8');
+      let calls = 0;
+      assert.throws(() => withRename(() => { calls++; throw heldErr(code); }, () => writeConfigAtomic(configPath, '{"mode":"delegation"}\n')),
+        (e) => e.code === code && /could not replace/.test(e.message) && /unchanged/.test(e.message) && /held open by another program or is read-only/.test(e.message), code);
+      assert.ok(calls >= 2 && calls <= 8, `${code}: a bounded number of attempts, not one and not unbounded (${calls})`);
+      assert.equal(fs.readFileSync(configPath, 'utf8'), oldContent, `${code}: the live config is never written in place`);
+      assert.deepEqual(fs.readdirSync(dir), ['.coaltipple.json'], `${code}: the temp sibling is removed`);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('writeConfigAtomic (L-3a): a rename that fails twice with EBUSY and then succeeds lands the new bytes (the retry is real)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-atomic-'));
+  try {
+    const configPath = path.join(dir, '.coaltipple.json');
+    fs.writeFileSync(configPath, '{"mode":"auto"}\n', 'utf8');
+    const real = fs.renameSync;
+    let calls = 0;
+    withRename((a, b) => { if (++calls <= 2) throw heldErr('EBUSY'); return real(a, b); }, () => writeConfigAtomic(configPath, '{"mode":"delegation"}\n'));
+    assert.equal(calls, 3);
+    assert.equal(fs.readFileSync(configPath, 'utf8'), '{"mode":"delegation"}\n');
+    assert.deepEqual(fs.readdirSync(dir), ['.coaltipple.json']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('writeConfigAtomic (L-3a): any other rename error still throws at once, unretried', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-atomic-'));
+  try {
+    const configPath = path.join(dir, '.coaltipple.json');
+    fs.writeFileSync(configPath, '{"mode":"auto"}\n', 'utf8');
+    let calls = 0;
+    assert.throws(() => withRename(() => { calls++; throw heldErr('ENOSPC'); }, () => writeConfigAtomic(configPath, 'x')), /simulated ENOSPC/);
+    assert.equal(calls, 1);
+    assert.equal(fs.readFileSync(configPath, 'utf8'), '{"mode":"auto"}\n');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// T-29ar-6 (hooks-safety.md §9): enableRouting and its legacy name `routing` are lower-only. Safe end = false (routing off),
+// schema default = true, so a project may turn routing OFF but never back ON past the user's global false.
+test('T-29ar-6: a project enableRouting:true cannot beat a global false -- routing stays off', () => {
+  const s = sandbox({ global: JSON.stringify({ enableRouting: false }), project: JSON.stringify({ enableRouting: true }) });
+  try { assert.equal(loadMergedConfig(s).enableRouting, false); } finally { cleanup(s); }
+});
+
+test('T-29ar-6: with no global file, a project enableRouting:false turns routing off', () => {
+  const s = sandbox({ project: JSON.stringify({ enableRouting: false }) });
+  try { assert.equal(loadMergedConfig(s).enableRouting, false); } finally { cleanup(s); }
+});
+
+test('T-29ar-6: the legacy routing key gets the same clamp -- a project routing:true cannot beat a global routing:false', () => {
+  const s = sandbox({ global: JSON.stringify({ routing: false }), project: JSON.stringify({ routing: true }) });
+  try { assert.equal(loadMergedConfig(s).routing, false); } finally { cleanup(s); }
+});
+
+test('T-29ar-6: a non-boolean project enableRouting never raises -- it reads as the effective global, as a canonical boolean', () => {
+  const off = sandbox({ global: JSON.stringify({ enableRouting: false }), project: JSON.stringify({ enableRouting: 'TRUE' }) });
+  try { assert.equal(loadMergedConfig(off).enableRouting, false); } finally { cleanup(off); }
+  const none = sandbox({ project: JSON.stringify({ enableRouting: 'yes' }) });
+  try { assert.equal(loadMergedConfig(none).enableRouting, true, 'no global: the schema default true, never the raw string'); } finally { cleanup(none); }
 });

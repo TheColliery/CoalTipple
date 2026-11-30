@@ -2,6 +2,330 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.17] - 2026-11-28
+
+a slash-invoked /coaltipple is ordered to read the config and check the off-state first
+
+The skill now orders the agent to read the merged config and check the off-states before its first step, so a slash-invoked `/coaltipple` under `enableRouting: false` is told to read both config files and name the off-state before anything else. This is an instruction the agent follows, not a check the plugin enforces, and the measured figures below are the whole claim.
+
+### Fixed
+- **The agent is ordered to check the off-state before the first step (T-29st-1).** A new paragraph at the top of SKILL.md, before the ledgers and Step 0, orders the agent to read the global `.coaltipple.json` and the first-found project config, then check `enableRouting` (and the deprecated `routing`), `mode: 'off'` and a `disableRouting` list holding `all`. It holds whether or not a hook line in the session said so, because with hooks off a slash-invoked skill receives no conductor line. The step names both files, so T-29sy-1 is closed by this release.
+
+### Changed
+- `/coaltipple update` is ordered to read `updateMode` and the routing off-states from both config files before it chooses a section (`commands/update.md`). A project value may only lower `updateMode`, never raise it; with a routing off-state it says so and stops.
+
+### Known limit (measured, not enforced)
+- The step is prose the agent reads. Re-walked on the text that ships (`7a29f96`), with 5 rounds each of haiku and sonnet per cell (a point estimate, not a rate with an interval): under a project `enableRouting: false`, a slash-invoked `/coaltipple` read both config files and named the off-state in 10 of 10 rounds with hooks off, and in 10 of 10 with hooks on.
+- The stricter reading, that the leaf named no route at all, not even one it would take if routing were on, held in 4 of 10 rounds with hooks off and 3 of 10 with hooks on. A leaf may still describe a route it does not take.
+- The earlier text (`e899509`, which named the merged config only) measured 10 of 10 with hooks off and 9 of 10 with hooks on. Its one miss was a haiku round with hooks on that read the global file and not the project file. That figure belongs to the earlier text.
+
+## [1.8.16] - 2026-11-28
+
+a project file cannot lift a global routing off-switch
+
+A project config can turn routing off but can no longer turn it back on over a global `false`, on every read that decides it. The update stamp's temp file is opened exclusively, and the docs now state the pin and uninstall rules the code already has, and the headroom rule. With hooks off, a slash-invoked `/coaltipple` may route although the project config sets `enableRouting: false`, because the agent can decide before it reads that config; this was present in 1.8.15 too, and it is tracked as T-29st-1.
+
+### Security
+- **`enableRouting` is quieten-only on every read.** A project `enableRouting: true` no longer beats a global `false`; a project `false` still turns routing off. The clamp covers the conductor hook (`loadCfg`), the config reader (`applySaferValueWins`) and the agent's own merge instruction (the Always section of SKILL.md). The deprecated `routing` key is clamped the same way. A user whose global `enableRouting` is `false` can no longer turn routing on for one project through a project file; change the global.
+
+### Fixed
+- **The update stamp's temp file is opened exclusively.** The temp is `<stamp>.<pid>.tmp`, opened `wx`, so a link planted at that name is refused and the stamp is never written through it. A run that cannot create its temp writes no stamp, and the nudge comes again next session. Residual: a temp left by a hard-killed run is never removed, because nothing proves it is ours.
+
+### Documentation
+- SKILL.md (Lock) and the `modelTiers` row of README.md say a pin reaches the stored ranking only when the ranking is rebuilt. After a pin is added, changed or removed, delete `ranking.json`; plain `install.mjs --reset` does not rebuild it.
+- README.md: the project-config override names the one exception (`enableRouting`). `--uninstall` also removes an empty `coaltipple/` folder that no record names.
+- SKILL.md: a near-limit input counts more tokens under a newer tokenizer, so leave headroom when picking the context variant.
+- The inode-0 pointer in both conductor copies names `scripts/lib/config-bound.mjs`, where that comment lives.
+
+### Changed
+- CI: Node 26 joins the test matrix (Active LTS since 2026-10-28). Test 4 of the install-ownership suite runs its uninstall leg under its planted record entry.
+
+## [1.8.15] - 2026-11-22
+
+a folder swap between walk and file check is a stated limit
+
+The one residual of the config read that the code cannot close is now stated as a limit, not as a later fix: Node has no handle-relative walk on any platform.
+
+### Security
+- **The folder-swap residual is a stated limit.** A folder on the way to a project config, swapped for a link after the folder walk and before the file's check, is still read. The code marks it at the open, and the docs say no later release closes it, because Node's fs offers no handle-relative walk on any platform. No behaviour changed; the hook copy changed its comments. The hard-link residual is unchanged.
+
+## [1.8.14] - 2026-11-22
+
+a config read refuses a file swapped after its check
+
+A project config file swapped for a link or another file after its check is refused, never read as the other file.
+
+### Fixed
+- **A project config read no longer trusts the name it checked.** Through 1.8.13, the config readers checked a path and then opened it, so a file swapped for a link or another file in between was read as the other file's bytes. Each read now opens the file, compares the opened file's device and inode with the file it checked, and refuses on a mismatch. The conductor reads the project config as absent, with no output, and exits 0; `configure.mjs` prints `Error: cannot read/parse config` with the reason, writes nothing and exits 1. — test: `scripts/lib/config-read-toctou.test.mjs`
+
+### Security
+- **A config file swapped in after its check is refused.** The file's own name is checked, then the opened file is compared with it, so a file swapped in after that check is refused. Two residuals stay, named: a folder on the way to the config swapped for a link after the folder walk is still read (a later unit); and a hard link planted at the config name before the check is not seen (one swapped in after the check is refused). The write window named in SECURITY.md is not changed by this release.
+
+## [1.8.13] - 2026-11-22
+
+a read-only config is refused by name, never replaced
+
+A config the user made read-only is no longer replaced by a write: the run names the file, writes nothing and exits 1.
+
+### Fixed
+- **A config made read-only is refused by name, never replaced.** On POSIX a rename replaces a read-only file, so `configure.mjs`, `install.mjs --reset` and the config and ranking writers replaced a file the user had protected, without a word. Each writer now checks the target first: a file with no write bit is refused with `read-only; nothing was written`, its bytes and mode stay as they were, and the run exits 1. The migration's `<legacy>.bak` path is checked before anything is written, and a backup made read-only after that check is refused before its rename. — test: `scripts/lib/configure-readonly.test.mjs`
+
+### Changed
+- The plugin icon sits at the plugin root: `.claude-plugin/plugin.json` names `./icon.png` (it named `./.claude-plugin/icon.png` in 1.8.12). The manifest folder holds the manifest alone.
+- **Exit code, from 1.8.12:** `configure.mjs` exits 1 when a legacy file this run did not read cannot be moved aside, where it exited 0 before, and on every failure of the seeded legacy file's move. A script that runs `configure.mjs` may see a new non-zero exit.
+
+## [1.8.12] - 2026-11-21
+
+the legacy config is kept as a backup, never removed
+
+A project config moved from its old location is now kept beside it as a backup, and the plugin has an icon for its listing.
+
+### Added
+- **A plugin icon and logo.** `.claude-plugin/plugin.json` names `./.claude-plugin/icon.png` as its icon, and the logo ships as `assets/logo.svg`. Claude Code does not read the `icon` key; the plugin directory reads it when the listing is saved.
+
+### Fixed
+- **The legacy project config is moved to `<legacy>.bak`, never deleted.** Through 1.8.11, `configure.mjs --project` deleted the legacy file it had seeded from, after checking it again. It now moves that file, with one rename, to `<legacy>.bak` beside it; the run says where the backup is and whether it replaced an earlier `.bak`. The migration reads the backup back and compares it with what it read, so an edit made to the legacy file during the move is in the backup, not lost. — test: `scripts/lib/configure-migrate.test.mjs`, `scripts/lib/legacy-backup.test.mjs`
+
+### Changed
+- The 1.8.11 README sentence on the seed file's delete-and-check is superseded by the move to `.bak`.
+
+## [1.8.11] - 2026-11-20
+
+a changed legacy config is kept during the migration
+
+Moving a project config from its old location no longer deletes an edit made to the old file while the move ran.
+
+### Fixed
+- **Severity HIGH: one edit to a setting, lost silently, inside a migration that runs once.** Through 1.8.10, `configure.mjs --project` read the legacy project config, wrote the new one, then deleted the legacy file without looking at it again, so an edit made to the legacy file in between was in neither file and the run reported success. The legacy file is now deleted only if it still holds what the migration read; otherwise it is kept, one warning line says the new config does not include that change, and the run exits 1; if another program removed the legacy file after it was read, the warning says so and that the new config holds what was read, and the run still exits 1. The check narrows the window; it does not close it. — test: `scripts/lib/configure-migrate.test.mjs`
+
+## [1.8.10] - 2026-11-14
+
+two installs on one target at the same time no longer race
+
+Two runs of the user-run installer on the same target no longer interfere with each other.
+
+### Fixed
+- **Two installs, or an install and an uninstall, run at the same time on one target no longer interfere.** Through 1.8.9 the second run could clear the first run's work folder or put an earlier install back while the first was still copying, so a run failed or the target was left with the earlier install. Each run now takes a lock for its target under `~/.claude/coal/coaltipple/locks/`; a run that finds another one still running changes nothing, prints a `[busy]` line naming that run and what to do, and exits 1. A lock left by a run that was killed on this machine is cleared by the next run; a lock whose run cannot be checked is released 30 minutes after it was written; a lock the installer cannot read, such as a folder, is never released on its own, and the `[busy]` line says to remove it. — test: scripts/lib/install-lock.test.mjs, scripts/lib/install-race.test.mjs
+
+## [1.8.9] - 2026-11-14
+
+the installer deletes only what it can show is its own
+
+A user-run install no longer deletes folders it did not make, and the empty old state folder is removed as intended.
+
+### Fixed
+- **A folder of yours named `coaltipple.new` or `coaltipple.bak` in the install target is no longer deleted.** Through 1.8.8, `scripts/install.mjs` removed both names at the start of every install, so a folder you kept under either name there was lost with everything in it. The installer now stages in a folder it creates itself under a fresh name (`.coaltipple-install-<16 hex>`), recorded in the install record before it exists (when the record can be written), and removes it when the run ends; the next run clears one an interrupted run left behind, after putting back the earlier install it held, and keeps (with a `[kept]` line and exit 1) one that holds anything else. The two old names are never touched. — test: scripts/lib/install-ownership.test.mjs (9 to 13)
+- **The empty old state folder `~/.claude/.coaltipple` is removed after the ranking migration.** The removal never ran (a non-recursive `rmSync` refuses a directory); it now removes the folder only when empty and leaves a folder that holds anything, with its contents. — test: scripts/lib/install.test.mjs
+
+## [1.8.8] - 2026-11-14
+
+advisory skill checks on pull requests, and the skill names its author
+
+The skill-checks workflow runs the NVIDIA SkillEvaluator Tier 1 checks on pull requests and by hand, advisory only. The skill's frontmatter now names its author.
+
+### Changed
+- **Advisory `skill-checks` workflow.** NVIDIA SkillEvaluator v0.9.0, Tier 1, runs on pull requests and by hand, not on a push to `main`. A named divergence from NVIDIA's upstream bundle (the `push` trigger removed), with its reason in the workflow file. Not a required check.
+- **The skill names its author.** `metadata.author` in the SKILL.md frontmatter of both copies.
+
+## [1.8.7] - 2026-11-12
+
+the platform gate stated first and as an action
+
+SKILL.md now opens with the platform gate: a main that is not on Claude Code does the work itself and spawns nothing, by any tool. The dated Antigravity measurement moved out of SKILL.md and stays in the README and CONTRIBUTING.
+
+### Fixed
+- **On Antigravity, a weak model no longer takes the skill's dated tool note as a spawn path.** On v1.8.6 a weak model (`gpt-oss-120b-medium`) reading SKILL.md on Antigravity failed the platform gate in 3 of 3 rounds: in two it applied the always-on line first, routed, and planned a worker through the tool the dated sentence named; in the third it answered for another skill and never applied the gate. The gate now comes before the always-on line, P14 reads "Not on Claude Code, never route and never spawn: do the work yourself, inline", and the skill names no other platform's tool. The conductor's injected routing line now says it applies on Claude Code only and that elsewhere the work is done without a spawn. Test: none (skill text); the witness is a walk with the same weak model, which on v1.8.7 applied the gate and planned no spawn in 3 of 3 rounds
+
+## [1.8.6] - 2026-11-12
+
+the Antigravity note restated as a dated agy 1.5.6 reading
+
+The platform notes now give what agy 1.5.6 measured on 2026-11-12: a model can be named per spawn, and an effort only through its `swarm` tool. Nothing about the routing changes; CoalTipple still supports Claude Code only.
+
+### Changed
+- **The platform gate and the Compatibility notes give the measured agy 1.5.6 reading.** They previously said no effort knob exists anywhere in Antigravity's schema; that is out of date. On agy 1.5.6 an effort can be set per spawn through the `swarm` tool, by a model name that carries it. CoalTipple has no Antigravity adapter and still supports Claude Code only. Test: none (documentation)
+
+## [1.8.5] - 2026-11-07
+
+each delegation gets its own proposal path; where grade 5 starts
+
+The skill now tells the agent to give each delegation its own proposal path when it writes the task contract. It also says where a grade-5 route starts: at the top rung only on a jump, and otherwise it climbs to that rung.
+
+### Security
+- **The skill now has the agent assign each delegation its own proposal path when it writes the task contract.** The unique-path rule sat only in the damage-control reference, which is read on failure paths, so parallel workers could be handed one path at spawn time. The path must also be one where no file exists yet; a file already there is reported, never overwritten. This is instruction the agent follows, not a code check. Test: none (instruction text)
+
+### Changed
+- **The skill now says where a grade-5 route starts.** The grade table's top tier is a ceiling: a grade-5 route starts at the top rung only when it jumps there, because a cheaper rung's check could not catch the failure, and otherwise climbs to it. A sensitive task never starts below its safe floor. Test: none (instruction text)
+
+## [1.8.4] - 2026-11-07
+
+the shared journal outlives sibling delegations; proof read by meaning
+
+The skill now tells the agent to delete a run's journal only once no other delegation of that run still needs it, and to delete the proposal files a delegation returned along with its own. It also tells the agent to grade a task that asks for a formal proof at the top rung in any language, by its meaning.
+
+### Security
+- **The skill now keeps the shared journal until every delegation of the run has finished with it.** Parallel delegations of one run share one journal, and the first to complete could delete it while the others still needed it. The skill now deletes the journal only once no other delegation of the run still uses it, and deletes the proposal files at the paths the task contract assigned or the worker's return named. This is instruction the agent follows, not a code check. Test: none (instruction text)
+
+### Changed
+- **The grade-5 `proof` signal is read by meaning in any language.** A task that asks for a formal proof, or for a guarantee that a change provably cannot break something, is graded at the top rung whatever language it is written in; asking for tests is not a proof. Test: none (instruction text)
+
+## [1.8.3] - 2026-11-07
+
+a death in a delegation with no journal of its own is redone, not resumed
+
+The skill now tells the agent which proposal files a delegation may resume from: the paths its task contract named for the worker, or the ones the worker's return names. A delegation that finds a leftover journal or proposal it did not write reports it and writes no journal of its own, so a death in that delegation is redone.
+
+### Security
+- **The skill now names the proposal paths a delegation may resume from.** A worker that died returns nothing, so its return could not name its partial proposal. The task contract now names the proposal path, and the damage-control reference and the skill take resume and merge paths from that contract or the worker's return only. A delegation that found a leftover file it did not write reports it and journals nothing, so a later death is redone rather than resumed; this is instruction the agent follows, not a code check. Test: none (instruction text)
+- **The skill now tells the agent to delete its own journal and proposal when a delegation completes.** Without this, a completed delegation's files stayed in `.claude/.coaltipple/`, and every later delegation in the project read them as not its own, journaled nothing and lost its resume. Only the files the run wrote are deleted, never a reported one; this is instruction the agent follows, not a code check. Test: none (instruction text)
+
+### Repo tooling
+- The canon release-notes, wave-run and verify-release-shape pairs are re-copied at `182731b`, with no change to the plugin.
+- The test runner prints one `SKIPPED <file>: <name>` line per skipped test, so a skip is named where it happens.
+
+## [1.8.2] - 2026-11-07
+
+a recovery journal this run did not write is reported, never acted on
+
+The skill now tells the agent to resume a delegation that died mid-run only from the journal and proposal that this run wrote, and to report one that a cloned repository or an earlier session left behind to the user instead.
+
+### Security
+- **The skill now tells the agent to leave alone a recovery journal or proposal the session did not write.** A repository could ship a `.claude/.coaltipple/state.json` or a file under `proposed/`, and an agent resuming a failed delegation could act on it. The skill and its damage-control reference now tell the agent to resume from and merge only what the current run recorded, and to report any other file to the user, acting on it only when the user says so after seeing the list; this is instruction the agent follows, not a code check. Test: none (instruction text)
+
+## [1.8.1] - 2026-11-07
+
+model names in pins are checked against one safe character set
+
+A `modelTiers` pin's model name is now held to one character set. In the plugin, the skill tells the agent to refuse a name outside it and to put a model name on a command line only as one quoted argument. In a source checkout, the scripts also refuse, drop or rebuild around such a name.
+
+### Security
+- **A model name a project config sets is now held to a safe character set.** A project's `modelTiers` pin could carry a name with shell metacharacters, and a worker spawned through a `claude -p` command line would have passed that name on unquoted. Names now use letters, digits and `._:@/[]-` only, with a letter or digit first. In the plugin, the skill and its lock reference tell the agent to refuse such a name and to pass a model name to a command line only as one quoted argument; this is instruction the agent follows, not a code check. In a source checkout, `configure` refuses the name and names it, the ranking builder drops it, and a stored ranking holding one is rebuilt from the alias floor. Affected: a project that pins a name outside that set. — test: `scripts/lib/model-name.test.mjs` (the source-checkout check; the instruction text has no test)
+
+### Changed
+- **The effort guidance names the case where effort cannot be set.** On a worker with no effort control (the `haiku` alias resolving to Haiku 4.5 off the Anthropic API), only the tier moves. — test: none (instruction text)
+
+### Notes
+CoalTipple's effort ladder stays `low` to `max` by design. The platform's ladder also has `xhigh`, a named divergence rather than a leak. Entries 1.0.x (around lines 248 and 304 of this file's history) called it a "vocabulary leak"; they are not rewritten.
+
+## [1.8.0] - 2026-11-02
+
+installer keeps folders it cannot prove it wrote
+
+The user-run `scripts/install.mjs` keeps a record of the skill folders it installed, and it removes or replaces a folder only when that record proves CoalTipple wrote it. A folder it cannot prove, such as one you edited, is kept, named on a `[kept]` line, and the run exits 1.
+
+### Added
+- **An install record.** `scripts/install.mjs` keeps `~/.claude/coal/coaltipple/install-record.json`, which names each skill folder it wrote with the hashes of its files. A byte-equal folder the record does not yet name is adopted on install, never removed on uninstall. — test: `scripts/lib/install-ownership.test.mjs`
+
+### Changed
+- **A reinstall over a folder it cannot prove is kept.** Before, a reinstall replaced whatever was at `<dest>/coaltipple`. Now it keeps the folder, prints a `[kept]` line that says to remove or move the whole folder aside and run again, and exits 1. — test: `scripts/lib/install-ownership.test.mjs`, `scripts/lib/install.test.mjs`
+- **An uninstall without a record keeps the folder.** Before, uninstall removed `<dest>/coaltipple` unconditionally. Now it removes only the folder the record names, or an empty one; a folder whose bytes match the shipped skill is kept, and the run exits 1. — test: `scripts/lib/install-ownership.test.mjs`
+
+The shipped plugin did not change. Only the user-run `scripts/install.mjs` did, and the version changed.
+
+## [1.7.7] - 2026-11-01
+
+configure edits the setting JSON reads; config parsing stays linear
+
+`configure` now changes the value JSON actually reads, even when a config file repeats a key or puts one on the same line as the opening brace, and it refuses to write a change that would not read back as the value asked. The comment strip that reads a config is one counted scan with the same output.
+
+### Fixed
+- **`configure` edits the setting JSON reads.** A config file with a key written twice, or with a key on the same line as the opening brace, could make `configure` change a copy that JSON ignores, so the value on screen and the value in force differed. It now edits the last copy of the key, the one JSON keeps, and when the result would not read back as the value asked it stops with `Error: ...` and leaves the file as it was. — test: `scripts/lib/config-edit.test.mjs`, `scripts/lib/configure.test.mjs`
+
+### Changed
+- **The comment strip in the config reader is one counted scan** on every input shape, with the same output as before, in the conductor's inline copy as well (`scripts/lib/jsonc-sync.mjs` holds the copies equal). — test: `scripts/lib/jsonc-linear.test.mjs`
+
+### Repo tooling (user-run scripts; not in the plugin)
+- **Link extraction and the SKILL.md frontmatter check in `verify` are each one left-to-right scan,** with the same results as the patterns they replace; link extraction is now linear on a run of `[](`. — test: `scripts/lib/link-check-linear.test.mjs`, `scripts/lib/skill-frontmatter.test.mjs`
+- **The timing tests count work instead of reading a clock.** The checks for the config comment strip, link extraction and the frontmatter check run on step counts over doubling input sizes, so a slow machine cannot fail them and a quadratic regression cannot pass them. — test: `scripts/lib/jsonc-linear.test.mjs`, `scripts/lib/link-check-linear.test.mjs`, `scripts/lib/skill-frontmatter.test.mjs`
+- **One file reached by two path spellings is one file.** `configure --list` no longer prints an over-size config's "Skipped" line twice when the file arrives as two spellings (a link, or macOS's `/var` and `/private/var`), and `build-dist.mjs`, `build-plugin.mjs` and `link-check.mjs` now run when started through a link instead of exiting 0 having done nothing. — test: `scripts/lib/configure.test.mjs`, `scripts/lib/is-main.test.mjs`
+
+### Notes
+The 1.7.6 entry says link extraction stays linear. That held for every shape the 1.7.6 code handled except an unclosed `[](` run, which still took quadratic time there. It is linear from 1.7.7 on, with a counted witness in `scripts/lib/link-check-linear.test.mjs`.
+
+The 1.7.6 entry does not name that 1.7.6 also carried the canon re-copy of the secret gate, `scripts/secret-gate.mjs` and `scripts/secret-gate.test.mjs` (`c4f33ee`, repo tooling only, no plugin byte).
+
+## [1.7.6] - 2026-10-29
+
+Config parsing stays linear; a config over 1 MiB is skipped
+
+Reading a `.coaltipple.json` no longer stalls on input full of unclosed comments, strings or backslashes, and a config file over 1 MiB is no longer read at all. The repo tooling gets the same linear parsing, a few stricter checks in `verify`, and a re-copied secret scanner.
+
+### Fixed
+- **The comment strip of a `.coaltipple.json` runs in linear time.** An unclosed `/*`, string or backslash run in a config file could take seconds in the conductor's read, with the same cost in `configure.mjs`. The strip now keeps an unclosed opener to the end of the file, unchanged, so the file stays unreadable as JSON but no longer stalls the hook. — test: `scripts/lib/jsonc-linear.test.mjs`
+
+### Changed
+- **A config file over 1 MiB (1,048,576 bytes) is never read.** The conductor skips it and names it in its existing UNREADABLE line as `(too large)`, and the config loader treats it as absent. — test: `scripts/lib/jsonc-linear.test.mjs`
+
+### Repo tooling (user-run scripts; not in the plugin)
+- **A `configure.mjs` write stops on an over-size config** with a message that names the size, and leaves the file untouched. `configure.mjs --list` reads such a file as absent and prints one line naming it as skipped (`Skipped <file>: larger than 1048576 bytes, read as absent.`), then shows the remaining config, or the defaults when none is left. — test: `scripts/lib/jsonc-linear.test.mjs`, `scripts/lib/configure.test.mjs`
+- **The house secret scanner pair is re-copied from its source, byte for byte:** `scripts/lib/secret-scan.mjs` `bd70dd5d` and `scripts/secret-scan.test.mjs` `142221ed`, both as in `LLMWorks/Bankfire` at `71f71ae`. No plugin byte changes. — test: `scripts/secret-scan.test.mjs`
+- **Link extraction is linear on unclosed brackets,** with the same link targets as before. — test: `scripts/lib/link-check-linear.test.mjs`
+- **`verify` prints values read from repo files quoted,** so a line break in one of them cannot start an output line of its own; control characters in such a value (ESC, the C1 range, U+2028 and U+2029) are written out as escapes too. — test: `scripts/verify.test.mjs`
+- **`verify`'s SKILL.md frontmatter check runs in linear time** on a frontmatter that never closes. It now requires `name:` and `description:` to start a line inside the frontmatter block, and requires the name to be exactly `coaltipple`. — test: `scripts/lib/skill-frontmatter.test.mjs`
+- **`build-dist.mjs --check` names a link under a shipped item** and does not follow it. — test: `scripts/build-dist.test.mjs`
+
+### Notes
+CoalTipple's own effort ladder stays `low` to `max` by design. The platform's ladder also has `xhigh`, which is a named divergence rather than a leak; the older entries that called it a "vocabulary leak" are not rewritten.
+
+## [1.7.5] - 2026-10-16
+
+Remind prompt names the global config; install all narrowed
+
+The self-update `remind` line now says which global config file to edit, and `scripts/install.mjs all` no longer copies the skill into agents where routing cannot run.
+
+### Fixed
+- **The self-update `remind` line names the global config file in full.** The `ask` line already said to set `updateMode` in `~/.claude/.coaltipple.json` (the one under `CLAUDE_CONFIG_DIR` if that is set); the `remind` line named only `~/.claude/.coaltipple.json`, so a user who had moved their config directory was pointed at the wrong file. It now carries the same qualification and says that an installed plugin has no `scripts/`, while in a source checkout `node scripts/configure.mjs --updateMode auto` does the same. — test: `scripts/lib/conductor-update.test.mjs`
+
+### Repo tooling (user-run scripts; not in the plugin)
+- **`scripts/install.mjs all` installs only into agents where routing can actuate.** That set is Claude Code alone, whose install is the plugin, so `all` now installs nothing and prints one line saying so and how to install for Claude Code (`claude plugin install coaltipple@coaltipple`, or `node scripts/install.mjs claude` from a source checkout); it exits 0. Before, `all` copied the skill into every other agent it found configured in the project, none of which can run CoalTipple's routing. Naming an agent explicitly (`node scripts/install.mjs cursor`) still installs, and now prints one warning on stderr that routing cannot actuate there; `--uninstall` and `claude` print none. This is a behaviour change for anyone who used `all` for those copies. — test: `scripts/lib/install.test.mjs`
+- **The canon `front-door-links` gate is adopted by blob.** Every http(s) link in the front-door docs (README, SECURITY, CONTRIBUTING, PRIVACY) must answer, checked on change and weekly. The four files are copied unchanged from `TheColliery/.github` `fd40327`: `.github/workflows/front-door-links.yml` `db4173d4`, `scripts/front-door-links.mjs` `3793a056`, `scripts/lib/front-door-links.mjs` `7df59db6` and `scripts/front-door-links.test.mjs` `3cff2b30`. No plugin byte changes. — test: `scripts/front-door-links.test.mjs`
+
+## [1.7.4] - 2026-10-16
+
+Update choice saves without scripts; hot keywords stop over-matching
+
+The self-update prompt now tells an installed plugin how to save your choice, the docs say that routing off also silences self-update, and the hyphenated hot keywords no longer fire inside longer names and filenames.
+
+### Fixed
+- **The self-update prompt's "save the choice" step works in an installed plugin.** The `ask` and `remind` directives and `/coaltipple:update` told the agent to run `node scripts/configure.mjs --updateMode ...`. An installed plugin carries only `commands/`, `hooks/` and `skills/`, so there is no `scripts/` to run. They now tell the agent to set `updateMode` (`auto`, `remind` or `off`) directly in the global config file, `~/.claude/.coaltipple.json` (the one under `CLAUDE_CONFIG_DIR` if that is set), with its edit tool, and name `configure.mjs` as the equivalent in a source checkout. — test: `scripts/lib/conductor-update.test.mjs`
+- **The hyphenated hot keywords added in 1.7.3 no longer fire inside longer names.** `x-rate-limit-reset`, `Access-Control-Allow-Origin` and `code-audit-report.md` raised the grade-4 hint, because a hyphen or a dot counts as a word boundary. The eleven forms from 1.7.3 now match only as a word of their own: nothing word-like or hyphen before, and nothing after except a sentence-ending dot. `/security-review`, `/security-review src/auth.js`, "a bug-scan." and "(sql-injection)" still fire. Costs: `sql-injection-safe query builder` no longer fires by its hyphenated form (the spaced "sql injection" still does); an in-name occurrence such as `Access-Control-Allow-Origin` no longer raises the Layer-1 sensitive flag and grades as it did in 1.7.2 (the meaning-based gate still applies); and a hyphen form written as a flag (`--security-review`) or followed by a dot with no space (`security-review.Then`) is not matched. The older hyphenated entries (`timing-attack`, `constant-time`, `timing-safe`, `side-channel`) keep the plain match on purpose. — test: `scripts/lib/conductor.test.mjs`, `scripts/lib/grade.test.mjs`
+
+### Changed
+- **The docs now say routing off silences self-update too.** `enableRouting: false`, `mode: "off"` and `disableRouting: ["all"]` silence the whole conductor, self-update check included, and no update stamp is written; with routing on, `updateMode: off` is the update-only switch. The code already behaved this way; `/coaltipple:update` and the config help had said self-update was independent of routing. — test: `scripts/lib/conductor-update.test.mjs`
+
+### Repo tooling (user-run scripts; not in the plugin)
+- `grade-task.mjs` now fails on an unknown option or a stray argument, with the usage line on stderr and nothing on stdout; it used to ignore them and print a grading. — test: `scripts/lib/grade-task.test.mjs`
+- A `modelTiers` pin that names no model (an empty or blank name, an empty list, a blank element) is now a validation error instead of silently doing nothing. A real name or chain still validates. — test: `scripts/lib/config-schema.test.mjs`
+- On a case-insensitive environment (Windows), a lower-case `git_dir` in the environment no longer reaches the git commands the scripts run; the `GIT_*` strip is now case-insensitive. — test: `scripts/lib/git-env.test.mjs`
+
+## [1.7.3] - 2026-10-16
+
+Hooks run without a shell; linked project config is named
+
+Both hooks now start `node` directly, a config refused for being behind a link is named at session start, and a config write that cannot rename no longer overwrites the file in place.
+
+### Fixed
+- **Both hook entries now use the exec form.** `hooks/hooks.json` ran the conductor as one shell string, `node "${CLAUDE_PLUGIN_ROOT}/hooks/coaltipple-conductor.js"`. Each entry is now `command: "node"` with the conductor path in `args`, no shell and no `onFailure`. The `args` form needs Claude Code 2.1.139 or later. This answers Claude Code 2.1.299, whose changelog reads "Windows: Fixed PreToolUse and PermissionRequest hooks that set no shell failing open when Git for Windows isn't installed; a guard that fails now blocks the call". CoalTipple's hooks are SessionStart and UserPromptSubmit, not PreToolUse, so nothing here was a guard that could block a call. Why the change is made: the exec form is the vendor's recommendation, and from 2.1.299 a hook that sets no shell and cannot start fails closed on Windows without Git for Windows. The mechanism for this room is unverified: the worry was that the old string went to PowerShell with `${CLAUDE_PLUGIN_ROOT}` unexpanded, so node got no script and the conductor did not run (no routing contract, and a visible hook error), but the vendor's hooks reference says the placeholders are substituted in both forms, so whether the shell ever received the placeholder is not known. CoalWash's probe handed PowerShell the literal string; Claude Code's own no-Git fallback was not run on this box. — test: `scripts/lib/hooks-exec-form.test.mjs`
+- **A rename that Windows refuses no longer falls back to writing in place.** `configure.mjs` and `install.mjs` write the config, and `install.mjs` writes the global model ranking, through a temp file and a rename. On Windows, when another program holds the file open or it is read-only, the rename fails with `EPERM` or `EBUSY`; v1.7.2 and earlier then overwrote the live file in place (the config write, and the same fallback in the ranking write), which a crash could leave half written. The rename is now retried up to five times, about 40 ms apart, and then the command fails with an error that names the file, says it is unchanged and says it is held open by another program or read-only, to close the program or clear the read-only attribute; any other error code fails at once. The shipped plugin writes neither file, so only the user-run scripts change. — test: `scripts/lib/config-load.test.mjs` (config), `scripts/lib/classify.test.mjs` (ranking)
+
+### Changed
+- **SessionStart now names a project config it refused to read.** Since v1.7.2 a config behind a link, a junction or a differently cased folder is skipped as if absent, with no word. Now one line per such file, once at session start and never on a prompt: `[CoalTipple] REFUSED: <path relative to the project> resolves outside this project's own folder (a link, a junction or a differently cased name); it was not read -- replace it with a regular file at .claude/coal/coaltipple.json.` The file is still not read. — test: `scripts/lib/project-links.test.mjs`
+- **Hyphenated spellings of the hot keywords now fire the same hints.** The conductor reads the raw line before a slash command expands, so `/security-review` reached it only as the hyphenated name and fired nothing, while the typed words "security review" fire the grade-4 hint. Added `race-condition` (grade 5), and `auth-bypass`, `sql-injection`, `access-control`, `schema-change`, `rate-limit`, `bug-scan`, `security-audit`, `security-review`, `vulnerability-scan` and `code-audit` (grade 4). It is a wider match for words already listed, not a new capability. — test: `scripts/lib/conductor.test.mjs`
+- **`SKILL.md` tells the agent to check the real path before the writes only it can make.** Before it persists `fableConsent` into the project config or writes `proposed/` or `state.json`, the agent is told to check that the target, and the folders above it inside the project, are not a link or junction, and to refuse and tell the user which path if one is. This is an instruction to the model: no code enforces it, so it is a mitigation at prose strength and the residual named in v1.7.2 stands. — test: none (prose for the model; no test can enforce it)
+
+## [1.7.2] - 2026-10-15
+
+Project config folders that are links are now refused
+
+A project config folder that is a link can no longer make CoalTipple read from, or write to, a place outside the project.
+
+### Security
+- **Before:** a cloned repository could ship its project config folder (`.claude`, `.claude/coal`, `.agents/coal`, `.gemini/coal`), the legacy config files, or `.claude/.coaltipple/` as a symlink or junction pointing outside the project. The conductor then read a config from that outside place, and `install.mjs` and `configure.mjs` created, overwrote, renamed or deleted files there (the factory config, the conductor copy under `.claude/.coaltipple/hooks/`, and the legacy-file move-aside).
+- **Now:** every project-config path is resolved on both sides (the project root and the path) and must lead to the folder itself, or it is refused. In the shipped conductor a refused path is read as absent (the walk moves on to the next candidate), with no notice. In `install.mjs` and `configure.mjs` a refused path writes nothing, names the path on stderr, and exits non-zero (`install.mjs --reset` ends with `Reset NOT completed`). A hard link at the config file is replaced by a rename; where Windows refuses the rename (EPERM or EBUSY) the write falls back to writing in place. — test: `scripts/lib/project-links.test.mjs`, `scripts/lib/contain.test.mjs`
+- **Behaviour change:** a user who keeps `.claude`, `.claude/coal`, `.agents/coal`, `.gemini/coal` or `.claude/.coaltipple` as a symlink or junction (a dotfile manager, for instance) now has project-config writes refused and the config behind the link read as absent. Keep those as real directories inside the project. A real folder spelled with a different case (`.Claude`) on a case-insensitive volume is refused too, which is the safe direction. The global config under `~/.claude` is not affected.
+- **Where:** the conductor's read is the shipped plugin (`hooks/coaltipple-conductor.js`); the write guards are in the user-run scripts `install.mjs` and `configure.mjs`.
+- **Not covered:** writes the model performs from `SKILL.md` instructions (the `fableConsent` edit, `.claude/.coaltipple/proposed/`, `state.json`) are prose the model follows, and no code guards them.
+
 ## [1.7.1] - 2026-10-02
 
 A junk config value can no longer re-arm a setting you turned off, and the config notice now names the file it actually read.

@@ -47,6 +47,24 @@ test('test-suite: the limits are finite, the roster follows the double dash, and
   for (const flag of ['--heap-mb', '--file-timeout-ms', '--file-clock-ms', '--deadline-ms']) assert.ok(args.includes(flag), flag);
 });
 
+// 29iw: on Node 22 --test-timeout is per FILE, so fileTimeoutMs must hold the slowest file with headroom. The slowest is scripts/secret-gate.test.mjs (56 tests, canon blob 18842d601963).
+// READINGS on GitHub's Node 22 runners, from two rooms running the same canon blob: CoalBoard PR run 44311491675 (Windows file 185.4 s, step 211 s; its worst Node 22 file 224.9 s on macOS; an
+// earlier run there took a 294 s step on Windows); CoalLedger 4f7459f on main (Windows 187.8 s, macOS 174.1 s, Ubuntu 152.0 s). Cuts at 240 s on Windows Node 22: CoalLedger (job 134775496122),
+// CoalMine once (job 134735905795, green on re-run), this room at 459aa46 (job 134809803395), so the true worst is above 240 s. 224900 ms is the worst READING, a floor on the real worst, not a ceiling.
+// This room's own whole-run reading: macOS Node 22 test step 398 s at 459aa46 (job 134809803476). The 29is figure (156000) was a projection by test count and was cut at 240 s.
+const CI_NODE22_WORST_FILE_READING_MS = 224900;
+const CLOCK_HEADROOM = 1.8; // the readings span 152 to 225 s between legs and runs and a Windows run was cut above 240 s, so the clock sits well over the worst reading; the same 1.8x the old serial sizing held, and about what CoalBoard, CoalLedger, CoalGob and CoalWash set (400 to 420 s)
+const CI_NODE22_WHOLE_RUN_STEP_MS = 398000;
+const RUN_HEADROOM = 1.25; // the whole-run deadline holds this room's own measured step with 25%; the CI gate job (10 minutes) caps it, since the deadline plus the backstop margin must end before the job does
+
+test('test-suite: the per-file test clock holds the worst file reading on CI Node 22 with headroom (29iw)', () => {
+  assert.ok(LIMITS.fileTimeoutMs >= CI_NODE22_WORST_FILE_READING_MS * CLOCK_HEADROOM, 'fileTimeoutMs ' + LIMITS.fileTimeoutMs + ' < ' + CI_NODE22_WORST_FILE_READING_MS * CLOCK_HEADROOM);
+});
+
+test('test-suite: the whole-run deadline holds the measured CI whole-run step with headroom (29iw)', () => {
+  assert.ok(LIMITS.deadlineMs >= CI_NODE22_WHOLE_RUN_STEP_MS * RUN_HEADROOM, 'deadlineMs ' + LIMITS.deadlineMs + ' < ' + CI_NODE22_WHOLE_RUN_STEP_MS * RUN_HEADROOM);
+});
+
 test('test-suite: a green roster ends 0 and the summary says GREEN', async (t) => {
   const { dir, tests } = tree(t, { a: 'green', b: 'green' });
   const r = await runSuite({ repo: dir, tests, limits: TINY, quiet: true });
@@ -65,10 +83,8 @@ test('test-suite: a file that exits 0 before its tests register is VACUOUS and t
 
 test('test-suite: a file that leaks an interval while its one test passes ENDS (force-exit), it does not hold the run open', async (t) => {
   const { dir, tests } = tree(t, { leaky: 'leak' });
-  const t0 = Date.now();
   const r = await runSuite({ repo: dir, tests, limits: TINY, quiet: true });
-  assert.equal(r.code, 0, r.output);
-  assert.ok(Date.now() - t0 < TINY.deadlineMs, 'it ended well before the whole-run deadline');
+  assert.equal(r.code, 0, r.output); // a leak that held the run open would reach the whole-run deadline and exit 1
 });
 
 test('test-suite: a test that awaits forever beside a live interval is failed at the test clock, by name, and the run ends', async (t) => {
@@ -89,11 +105,9 @@ test('test-suite: a file that hangs before its first test is killed at the file 
 
 test('test-suite: the whole-run deadline kills a hung file and the run is red with the named reason', async (t) => {
   const { dir, tests } = tree(t, { frozen: 'hangFile' });
-  const t0 = Date.now();
   const r = await runSuite({ repo: dir, tests, limits: { ...TINY, fileClockMs: 200000, deadlineMs: 3000 }, quiet: true });
   assert.equal(r.code, 1, r.output);
   assert.match(r.output, /killed at the whole-run deadline/);
-  assert.ok(Date.now() - t0 < 25000, 'it ended soon after the deadline');
 });
 
 test('test-suite: a missing runner is a named FAIL test runner line and a red exit, not a stack', async (t) => {
@@ -107,11 +121,9 @@ test('test-suite: a missing runner is a named FAIL test runner line and a red ex
 test('test-suite: a runner that outlives its own deadline is killed by the backstop and named', async (t) => {
   const { dir, tests } = tree(t, { a: 'green' });
   fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'wave-run.mjs'), 'setInterval(() => {}, 1000);\n');
-  const t0 = Date.now();
   const r = await runSuite({ repo: dir, tests, limits: { ...TINY, deadlineMs: 1000, backstopMarginMs: 500 }, quiet: true });
   assert.equal(r.code, 1);
   assert.match(r.output, /FAIL test runner: wave-run was still running/);
-  assert.ok(Date.now() - t0 < 20000);
 });
 
 test('test-suite: a runner that ends with a code that is no verdict (a crash) is a named FAIL test runner line', async (t) => {

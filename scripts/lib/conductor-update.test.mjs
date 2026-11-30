@@ -25,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sandboxEnv } from './test-env.mjs';
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'hooks', 'coaltipple-conductor.js');
 // Namespace campaign (#69+#39 part 2): the stamp moved under coal/; OLD_STAMP_REL is
@@ -36,8 +37,7 @@ const OLD_STAMP_REL = path.join('.claude', '.coaltipple-update-check');
 // CLAUDE_CONFIG_DIR is DELETED so it can never redirect claudeBaseDir off the sandbox.
 function run(input, home, cwd = home) {
   const stdin = typeof input === 'string' ? input : JSON.stringify(input);
-  const env = { ...process.env, USERPROFILE: home, HOME: home };
-  delete env.CLAUDE_CONFIG_DIR;
+  const env = sandboxEnv(home);
   return spawnSync(process.execPath, [HOOK], { input: stdin, cwd, env, encoding: 'utf8', timeout: 20000 });
 }
 
@@ -261,5 +261,130 @@ test('migration-write: an OLD-location stamp past due fires the ask, then the wr
     assert.match(r.stdout, /CoalTipple self-update \(ask/, 'old stamp read as due -- directive fires');
     assert.equal(readStamp(home), todayISO(), 'the write lands at the NEW location');
     assert.ok(!oldStampExists(home), 'the OLD-location file is dropped on write (moved, not duplicated)');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+// 16e row 15 (reviewer): an installed plugin carries only commands/, hooks/ and skills/, so a self-update directive must not send the agent to
+// scripts/configure.mjs as THE way to save the choice. The global config file is the path every install has; configure.mjs is the source-checkout convenience.
+const directiveLine = (stdout, head) => stdout.split(/\r?\n/).find((l) => l.includes(head)) || '';
+// E1 t132: the filename alone would also pass a directive that sent the agent to a PROJECT .coaltipple.json, so each directive is held to the whole qualified phrase
+// (the home path AND the CLAUDE_CONFIG_DIR qualification) and to naming no project location.
+const GLOBAL_PHRASE = 'GLOBAL config file `~/.claude/.coaltipple.json` (the one under CLAUDE_CONFIG_DIR if that is set)';
+function assertNoScriptsDependency(line, what) {
+  assert.ok(line, `${what}: the directive line is present`);
+  assert.ok(line.includes(GLOBAL_PHRASE), `${what}: must name the GLOBAL file with its CLAUDE_CONFIG_DIR qualification:\n${line}`);
+  assert.ok(line.includes('~/.claude/.coaltipple.json'), `${what}: names the home path`);
+  assert.doesNotMatch(line, /project|<gitroot>|coal\/coaltipple\.json/i, `${what}: must not name a project config location`);
+  assert.match(line, /updateMode/, `${what}: names the key`);
+  const at = line.indexOf('configure.mjs');
+  if (at >= 0) assert.match(line.slice(Math.max(0, at - 160), at), /source checkout|has no scripts/, `${what}: configure.mjs is named only as the source-checkout convenience`);
+}
+
+test('16e row 15: the ask directive saves the choice in the global config file, naming configure.mjs only as the source-checkout convenience', () => {
+  const home = mkHome();
+  try {
+    const r = run(SESSION, home);
+    assert.equal(r.status, 0);
+    assertNoScriptsDependency(directiveLine(r.stdout, 'CoalTipple self-update (ask'), 'ask');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('16e row 15: the remind line offers the switch to auto through the global config file, not through scripts/', () => {
+  const home = mkHome({ updateMode: 'remind', updateCheckDays: 30 });
+  try {
+    const r = run(SESSION, home);
+    assert.equal(r.status, 0);
+    assertNoScriptsDependency(directiveLine(r.stdout, 'self-update reminder'), 'remind');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('16e row 15: commands/update.md tells the agent to set updateMode in the global config file, with configure.mjs as the source-checkout convenience', () => {
+  const text = fs.readFileSync(path.join(path.dirname(HOOK), '..', 'commands', 'update.md'), 'utf8');
+  const at = text.indexOf('Save the pick');
+  assert.ok(at >= 0, 'the Save-the-pick step exists');
+  const step = text.slice(at, at + 700);
+  assert.match(step, /\.coaltipple\.json/);
+  assert.match(step, /updateMode/);
+  assert.match(step, /source checkout/);
+});
+
+// 16e row 16 (the head's ruling (a): the docs follow the code). Routing off silences the WHOLE conductor, self-update and its stamp included: main() returns at
+// routingOff() before it reads the event (enableRouting:false and mode:"off" are pinned above; disableRouting:["all"] was not).
+test('disableRouting:["all"] silences everything, including self-update + the stamp (the third routing-off form)', () => {
+  const home = mkHome({ disableRouting: ['all'], updateMode: 'auto' });
+  try {
+    const r = run(SESSION, home);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, '', 'disableRouting:all short-circuits before self-update');
+    assert.equal(readStamp(home), null, 'no stamp when routing is off');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+// The four texts that promised the opposite ("independent of routing", "orthogonal to routing") now carry one phrase, so a reader of any of them learns the same fact.
+const ROUTING_OFF_PHRASE = 'silences the whole conductor, self-update included';
+test('16e row 16: commands/update.md, the updateMode help and both platform-configs notes say routing off silences self-update', async () => {
+  const root = path.join(path.dirname(HOOK), '..');
+  const { CONFIG_SCHEMA } = await import('./config-schema.mjs');
+  const help = CONFIG_SCHEMA.find((k) => k.key === 'updateMode').help;
+  assert.ok(help.includes(ROUTING_OFF_PHRASE), `updateMode help: ${help}`);
+  assert.ok(fs.readFileSync(path.join(root, 'commands', 'update.md'), 'utf8').includes(ROUTING_OFF_PHRASE), 'commands/update.md');
+  const cfg = fs.readFileSync(path.join(root, 'platform-configs', '.coaltipple.json'), 'utf8');
+  assert.equal(cfg.split(ROUTING_OFF_PHRASE).length - 1, 2, 'both notes in platform-configs/.coaltipple.json (the section header and the key note)');
+  assert.doesNotMatch(cfg, /orthogonal to routing/i);
+  assert.doesNotMatch(help, /orthogonal to routing/i);
+});
+
+// T-29ar-7 (node/runtime.md section 5): the stamp's temp file is opened exclusively ('wx', a per-pid name), so a planted
+// link at the temp name is never written through. A HARD link is used because Windows makes one without privilege, and
+// writeFileSync on an existing hard link truncates and rewrites the file it shares with the outside path.
+test('T-29ar-7: a hard link planted at the OLD fixed temp name (update-check.tmp) never carries the stamp into the outside file', () => {
+  const home = mkHome();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-upd-outside-'));
+  try {
+    const victim = path.join(outside, 'victim.txt');
+    fs.writeFileSync(victim, 'VICTIM-BYTES', 'utf8');
+    const stampDir = path.dirname(path.join(home, STAMP_REL));
+    fs.mkdirSync(stampDir, { recursive: true });
+    fs.linkSync(victim, path.join(stampDir, 'update-check.tmp'));
+    const r = run(SESSION, home);
+    assert.equal(r.status, 0);
+    assert.equal(r.stderr, '', 'no stderr (Phoenix #13)');
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'VICTIM-BYTES', 'the outside file is untouched');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+});
+
+// The NEW per-pid name: a child node plants the link at update-check.<its own pid>.tmp, then requires the hook in the same
+// process, so the planted name is exactly the one the hook will try. 'wx' refuses it: nothing is written, the hook stays silent.
+test('T-29ar-7: a hard link planted at the per-pid temp name is refused -- the outside file is untouched, exit 0, no stderr', () => {
+  const home = mkHome();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-upd-outside-'));
+  try {
+    const victim = path.join(outside, 'victim.txt');
+    fs.writeFileSync(victim, 'VICTIM-BYTES', 'utf8');
+    const stampDir = path.dirname(path.join(home, STAMP_REL));
+    fs.mkdirSync(stampDir, { recursive: true });
+    const plant = "const fs=require('fs'),p=require('path');fs.linkSync(process.env.CT_VICTIM,p.join(process.env.CT_STAMP_DIR,'update-check.'+process.pid+'.tmp'));require(process.env.CT_HOOK);";
+    const env = sandboxEnv(home, { CT_VICTIM: victim, CT_STAMP_DIR: stampDir, CT_HOOK: HOOK });
+    const r = spawnSync(process.execPath, ['-e', plant], { input: JSON.stringify(SESSION), cwd: home, env, encoding: 'utf8', timeout: 20000 });
+    assert.equal(r.status, 0);
+    assert.equal(r.stderr, '', 'no stderr (Phoenix #13)');
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'VICTIM-BYTES', 'the outside file is untouched');
+    assert.notEqual(readStamp(home), todayISO(), 'a refused open writes no stamp');
+    // 29sr F-4: the finally branch removes only a temp THIS call created, so the entry someone else planted is still there.
+    const planted = fs.readdirSync(stampDir).filter((n) => n.startsWith('update-check.') && n.endsWith('.tmp') && /^[0-9]+$/.test(n.slice('update-check.'.length, -'.tmp'.length)));
+    assert.equal(planted.length, 1, 'the planted per-pid entry is still there');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+});
+
+test('T-29ar-7: a rename that fails (a folder sits at the stamp path) leaves no temp file behind, exit 0, no stderr', () => {
+  const home = mkHome();
+  try {
+    const stampPath = path.join(home, STAMP_REL);
+    fs.mkdirSync(stampPath, { recursive: true }); // renameSync(temp, <a folder>) fails on every platform
+    const r = run(SESSION, home);
+    assert.equal(r.status, 0);
+    assert.equal(r.stderr, '', 'no stderr (Phoenix #13)');
+    const left = fs.readdirSync(path.dirname(stampPath)).filter((n) => n.endsWith('.tmp'));
+    assert.deepEqual(left, [], 'the failure branch removed the temp it created');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

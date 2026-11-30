@@ -26,8 +26,25 @@ const REPO_GIT_ENV = gitEnv(path.dirname(repo));
 // checks) are untouched.
 const BOM_RE = new RegExp('^' + String.fromCharCode(0xfeff));
 let fails = 0;
-const ok = (m) => console.log(`  ok   ${m}`);
-const fail = (m) => { console.log(`  FAIL ${m}`); fails++; };
+// Every line the gate prints for a repo-file value goes through flat() HERE, at the sink, so a message that quotes a repo-file string (a schema
+// message naming a modelTiers tier, a doc citation, a heading, a file name) cannot carry a control character or a line break to the terminal,
+// whichever call site built it. flat() is defined below; it is only called after this file has run that far.
+const ok = (m) => console.log(`  ok   ${flat(m)}`);
+const fail = (m) => { console.log(`  FAIL ${flat(m)}`); fails++; };
+// A value read from a file a contributor controls (plugin.json, the CHANGELOG heading, the factory config's keys) is printed through
+// show(), and an error message that can quote such a file through flat(). flat() writes out as visible escapes every character that could
+// start a new output line or drive a terminal: CR and LF as \r and \n, every other C0 control except tab (ESC included), DEL, every C1
+// control, U+2028 and U+2029 as \uXXXX. show() is flat(JSON.stringify(v)), because JSON.stringify escapes C0 but leaves C1 and U+2028 raw.
+// The backslash is built from its code, never typed, so an escape in this comment or here cannot be rewritten in transit.
+const BS = String.fromCharCode(92);
+const flat = (s) => Array.from(String(s), (ch) => {
+  const n = ch.codePointAt(0);
+  if (n === 10) return BS + 'n';
+  if (n === 13) return BS + 'r';
+  if ((n < 0x20 && n !== 9) || (n >= 0x7f && n <= 0x9f) || n === 0x2028 || n === 0x2029) return BS + 'u' + n.toString(16).padStart(4, '0');
+  return ch;
+}).join('');
+const show = (v) => flat(JSON.stringify(v));
 
 console.log('files:');
 for (const [label, p] of [
@@ -41,7 +58,7 @@ for (const [label, p] of [
 console.log('plugin (manifest vs CHANGELOG):');
 try {
   const pj = JSON.parse(fs.readFileSync(path.join(repo, '.claude-plugin', 'plugin.json'), 'utf8'));
-  if (pj.name === 'coaltipple') ok("plugin.json name = 'coaltipple'"); else fail(`plugin.json name = '${pj.name}' (want 'coaltipple')`);
+  if (pj.name === 'coaltipple') ok("plugin.json name = 'coaltipple'"); else fail(`plugin.json name = ${show(pj.name)} (want 'coaltipple')`);
   // Semver accepting a pre-release/build suffix (flock-canonical form, e.g. CoalHearth/CoalFace
   // verify.mjs) — a strict x.y.z-only regex once rejected a beta tag at release time on a sibling.
   // CT ships stable-only today (latent), but the CHANGELOG-heading capture below must accept the
@@ -51,8 +68,8 @@ try {
     const cl = fs.readFileSync(path.join(repo, 'CHANGELOG.md'), 'utf8');
     const top = (cl.match(/^##\s*\[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\]/m) || [])[1];
     if (top === pj.version) ok(`version ${pj.version} matches top CHANGELOG entry`);
-    else fail(`plugin.json version ${pj.version} != top CHANGELOG [${top || 'none'}] — bump bookkeeping out of sync`);
-  } else fail(`plugin.json version '${pj.version}' not semver`);
+    else fail(`plugin.json version ${show(pj.version)} != top CHANGELOG ${show(top || 'none')} — bump bookkeeping out of sync`);
+  } else fail(`plugin.json version ${show(pj.version)} not semver`);
   // hooks.json must reference the conductor under ${CLAUDE_PLUGIN_ROOT} (only resolves with plugin.json present)
   const hj = fs.readFileSync(path.join(repo, 'hooks', 'hooks.json'), 'utf8');
   if (hj.includes('${CLAUDE_PLUGIN_ROOT}/hooks/coaltipple-conductor.js')) ok('hooks.json wires the conductor via ${CLAUDE_PLUGIN_ROOT}');
@@ -63,13 +80,14 @@ try {
   const mkt = JSON.parse(mktRaw);
   const srcField = mkt.plugins?.[0]?.source;
   if (srcField === './plugin') ok('marketplace serves ./plugin (conformed dist)');
-  else fail(`marketplace plugins[0].source is ${JSON.stringify(srcField)} — must be "./plugin" so installs get conformed skills`);
-} catch (e) { fail(`plugin manifest: ${e.message}`); }
+  else fail(`marketplace plugins[0].source is ${show(srcField)} — must be "./plugin" so installs get conformed skills`);
+} catch (e) { fail(`plugin manifest: ${flat(e.message)}`); }
 
 console.log('skill:');
 try {
   const md = fs.readFileSync(path.join(repo, 'skills', 'coaltipple', 'SKILL.md'), 'utf8');
-  if (/^---[\s\S]*?name:\s*coaltipple[\s\S]*?description:[\s\S]*?---/.test(md)) ok('SKILL.md frontmatter (name + description)');
+  const { skillFrontmatterOk } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'skill-frontmatter.mjs')).href); // linear on a malformed file (skill-frontmatter.test.mjs)
+  if (skillFrontmatterOk(md)) ok('SKILL.md frontmatter (name + description)');
   else fail('SKILL.md frontmatter malformed (need name: coaltipple + description)');
 } catch (e) { fail(`SKILL.md unreadable: ${e.message}`); }
 
@@ -133,12 +151,13 @@ for (const [label, p, isSkill] of descTargets) {
     if (!pj.description) fail('.claude-plugin/plugin.json: description missing');
     else if (len > DESC_CAP) fail(`.claude-plugin/plugin.json: description ${len} chars exceeds the ${DESC_CAP}-char cap`);
     else ok(`.claude-plugin/plugin.json: ${len} chars (cap ${DESC_CAP})`);
-  } catch (e) { fail(`.claude-plugin/plugin.json description check: ${e.message}`); }
+  } catch (e) { fail(`.claude-plugin/plugin.json description check: ${flat(e.message)}`); }
 }
 
 console.log('config (factory vs schema):');
 try {
-  let c = fs.readFileSync(path.join(repo, 'platform-configs', '.coaltipple.json'), 'utf8');
+  const { readConfigBounded } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'config-bound.mjs')).href); // over MAX_CONFIG_BYTES is a named failure below, never read whole
+  let c = readConfigBounded(path.join(repo, 'platform-configs', '.coaltipple.json'));
   if (c.charCodeAt(0) === 0xFEFF) c = c.slice(1);
   // Use the SHARED stripJsonc (lib/jsonc.mjs) — the #12-fixed parser runtime + the
   // conductor use — so the gate validates with the SAME parser as runtime, not a 3rd divergent regex.
@@ -147,12 +166,12 @@ try {
   let bad = 0;
   for (const [k, v] of Object.entries(cfg)) {
     const spec = byKey[k];
-    if (!spec) { fail(`key '${k}' not in schema`); bad++; continue; }
+    if (!spec) { fail(`key ${show(k)} not in schema`); bad++; continue; }
     const err = validateValue(spec, v);
-    if (err) { fail(`'${k}' ${err}`); bad++; }
+    if (err) { fail(`${show(k)} ${flat(err)}`); bad++; } // err quotes a modelTiers tier or a keywords group name from this file
   }
   if (!bad) ok(`${Object.keys(cfg).length} keys all valid`);
-} catch (e) { fail(`factory config: ${e.message}`); }
+} catch (e) { fail(`factory config: ${flat(e.message)}`); }
 
 console.log('libs:');
 for (const lib of ['config-schema.mjs', 'config-load.mjs', 'grade.mjs', 'classify.mjs', 'keywords.mjs', 'targets.mjs']) {
@@ -266,6 +285,64 @@ try {
   }
 } catch (e) { fail(`config-path sync: ${e.message}`); }
 
+// E2-4 class (14a, hooks-safety.md section 10): the conductor INLINES scripts/lib/contain.mjs's containment block (Phoenix #9: the hook cannot import), and both
+// project writers must route their paths through containedProjectPath. A drifted copy or a writer that stops importing the helper reads green everywhere else.
+console.log('containment sync (conductor inline vs contain.mjs; the writers import the helper):');
+try {
+  const OPEN = '// <contain-shared: physical+containedPath>';
+  const CLOSE = '// </contain-shared: physical+containedPath>';
+  const region = (text) => {
+    const a = text.indexOf(OPEN);
+    const b = text.indexOf(CLOSE);
+    return a === -1 || b === -1 || b < a ? null : text.slice(a, b + CLOSE.length).replace(/\r\n/g, '\n');
+  };
+  const lib = region(fs.readFileSync(path.join(repo, 'scripts', 'lib', 'contain.mjs'), 'utf8'));
+  const inlined = region(fs.readFileSync(path.join(repo, 'hooks', 'coaltipple-conductor.js'), 'utf8'));
+  if (lib === null) fail('scripts/lib/contain.mjs lost its <contain-shared> markers');
+  else if (inlined === null) fail('hooks/coaltipple-conductor.js lost its <contain-shared> markers -- the containment block is gone from the hook');
+  else if (lib !== inlined) fail('hooks/coaltipple-conductor.js containment block DRIFTED from scripts/lib/contain.mjs (edit the lib, then mirror it verbatim)');
+  else ok(`conductor containment block == contain.mjs (${lib.split('\n').length} lines)`);
+  for (const file of ['configure.mjs', 'install.mjs']) {
+    const src = fs.readFileSync(path.join(repo, 'scripts', file), 'utf8');
+    if (/import\s*\{[^}]*\bcontainedProjectPath\b[^}]*\}\s*from\s*['"]\.\/lib\/config-load\.mjs['"]/.test(src)) ok(`${file} imports containedProjectPath from config-load.mjs`);
+    else fail(`${file} no longer imports containedProjectPath from config-load.mjs -- its project-side writes are no longer link-checked`);
+  }
+} catch (e) { fail(`containment sync: ${e.message}`); }
+
+// 29nn (T, the check-then-use window): the conductor INLINES scripts/lib/config-bound.mjs's openChecked block (Phoenix #9), the one place the lstat walk, the kind gate and the dev/ino
+// compare of the handle live. A copy that drifts reads green everywhere else, so the block is held byte-equal across the lib, the conductor and its plugin/ mirror.
+console.log('identity-read sync (conductor inline vs config-bound.mjs openChecked):');
+try {
+  const OPEN = '// <identity-read-shared: openChecked>';
+  const CLOSE = '// </identity-read-shared: openChecked>';
+  const region = (text) => {
+    const a = text.indexOf(OPEN);
+    const b = text.indexOf(CLOSE);
+    return a === -1 || b === -1 || b < a ? null : text.slice(a, b + CLOSE.length).replace(/\r\n/g, '\n');
+  };
+  const lib = region(fs.readFileSync(path.join(repo, 'scripts', 'lib', 'config-bound.mjs'), 'utf8'));
+  if (lib === null) fail('scripts/lib/config-bound.mjs lost its <identity-read-shared> markers');
+  for (const rel of [['hooks', 'coaltipple-conductor.js'], ['plugin', 'hooks', 'coaltipple-conductor.js']]) {
+    const file = path.join(repo, ...rel);
+    if (!fs.existsSync(file)) { if (rel[0] === 'hooks') fail(`${rel.join('/')} is missing`); continue; } // the plugin/ mirror is built by build-dist.mjs; the dist check owns its absence
+    const inlined = region(fs.readFileSync(file, 'utf8'));
+    if (lib === null) continue;
+    if (inlined === null) fail(`${rel.join('/')} lost its <identity-read-shared> markers -- the identity-checked read is gone from the hook`);
+    else if (lib !== inlined) fail(`${rel.join('/')} openChecked block DRIFTED from scripts/lib/config-bound.mjs (edit the lib, then mirror it verbatim)`);
+    else ok(`${rel.join('/')} openChecked block == config-bound.mjs (${lib.split('\n').length} lines)`);
+  }
+} catch (e) { fail(`identity-read sync: ${e.message}`); }
+
+// The JSONC strip call (regex AND callback) and the config byte bound live in scripts/lib and are inlined in the conductor (Phoenix #9) and its plugin/ mirror.
+// A copy that drifts reads green everywhere else: jsonc-sync.mjs names it. Also pinned by scripts/lib/jsonc-linear.test.mjs.
+console.log('JSONC strip + byte bound sync (jsonc.mjs, config-bound.mjs vs the conductor and its plugin/ mirror):');
+try {
+  const { checkJsoncSync } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'jsonc-sync.mjs')).href);
+  const bad = checkJsoncSync(repo);
+  if (bad.length === 0) ok('JSONC strip call and MAX_CONFIG_BYTES are byte-equal across jsonc.mjs, config-bound.mjs, the conductor and plugin/hooks');
+  else for (const m of bad) fail(m);
+} catch (e) { fail(`JSONC sync: ${e.message}`); }
+
 // config-key drift (CWK-060, ported from CoalMine 0019e09): every config key NAMED on
 // a user-facing surface must RESOLVE in config-schema.mjs, or be declared in
 // PENDING_KEYS / NOT_CONFIG / RETIRED_KEYS / BLIND_KEYS (config-keys.mjs). PRINTS
@@ -291,12 +368,12 @@ try {
   const scope = blindSkips.length ? 'every DETECTABLE config key' : 'every config key';
   if (hard.length === 0) ok(`${scope} named across ${coverage.mdFiles.length} doc + ${coverage.noticeSites.length} notice-site + ${coverage.keyTables.length} key-table surface(s) resolves in the schema`);
   for (const f of findings) {
-    if (f.level === 'SKIP') console.log('  --   ' + f.msg);
+    if (f.level === 'SKIP') console.log('  --   ' + flat(f.msg));
     else fail(f.msg);
   }
-  for (const m of coverage.mdFiles) console.log(`  cov  markdown ${m.file}: ${m.readable ? `${m.candidates} candidate(s)` : 'UNREADABLE'}`);
-  for (const n of coverage.noticeSites) console.log(`  cov  notice "${n.name}" (${n.file}): ${n.readable ? `${n.lines} line(s), ${n.candidates} candidate(s)` : 'UNREADABLE'}`);
-  for (const t of coverage.keyTables) console.log(`  cov  key table ${t.file} "${t.heading}": ${t.readable ? `${t.rows} row(s)` : 'UNREADABLE'}`);
+  for (const m of coverage.mdFiles) console.log(flat(`  cov  markdown ${m.file}: ${m.readable ? `${m.candidates} candidate(s)` : 'UNREADABLE'}`));
+  for (const n of coverage.noticeSites) console.log(flat(`  cov  notice "${n.name}" (${n.file}): ${n.readable ? `${n.lines} line(s), ${n.candidates} candidate(s)` : 'UNREADABLE'}`));
+  for (const t of coverage.keyTables) console.log(flat(`  cov  key table ${t.file} "${t.heading}": ${t.readable ? `${t.rows} row(s)` : 'UNREADABLE'}`)); // t.heading is README text
 
   // SCHEMA COMPLETENESS (CWK-060 findings-back r34, ITEM 5) -- the direction the check
   // above never covered: does every SCHEMA key appear on a surface that CLAIMS to be
@@ -384,14 +461,15 @@ try {
   // the same way as PC_IGNORED_ROOTS: derive from `git ls-files` every run rather than
   // hand-adding the three missing names, which would only reproduce the defect the next time
   // a tracked top-level dir is added.
-  const PC_OUR_ROOTS_FALLBACK = new Set(['.claude-plugin', '.github', '.githooks', 'commands', 'hooks', 'platform-configs', 'plugin', 'scripts', 'skills']);
+  const PC_OUR_ROOTS_FALLBACK = new Set(['.claude-plugin', '.github', '.githooks', 'assets', 'commands', 'hooks', 'platform-configs', 'plugin', 'scripts', 'skills']);
   let pcOurRootsDerived = false;
   function pcDeriveOurRoots() {
     if (!pcHasGit) return PC_OUR_ROOTS_FALLBACK;
     try {
-      const listing = execFileSync('git', ['ls-files'], { cwd: repo, stdio: 'pipe', env: REPO_GIT_ENV }).toString('utf8');
+      // -z: NUL-separated and never quoted (without it git prints a path holding a non-ASCII byte as a quoted octal string, core.quotePath, and the root derived as that spelling)
+      const listing = execFileSync('git', ['ls-files', '-z'], { cwd: repo, stdio: 'pipe', env: REPO_GIT_ENV }).toString('utf8');
       const roots = new Set();
-      for (const line of listing.split(/\r?\n/)) {
+      for (const line of listing.split(String.fromCharCode(0))) {
         if (!line) continue;
         const first = line.split('/')[0];
         if (first === line) continue;                 // a top-level FILE, not a directory root
@@ -517,7 +595,7 @@ try {
   });
   const pcHard = pcFindings.filter((f) => f.level !== 'SKIP');
   for (const f of pcFindings) {
-    if (f.level === 'SKIP') console.log('  --   ' + f.msg);
+    if (f.level === 'SKIP') console.log('  --   ' + flat(f.msg));
   }
   // CWK-078 fix, still true: `${pcSurfaces.length}` replaces a former TYPED "8 surfaces"
   // literal that disagreed with the real walked array (12) -- a CoalHearth-class defect (a
@@ -587,7 +665,7 @@ console.log('plugin/ dist (the clean CC plugin vs source SSoT):');
 try {
   const { checkDist } = await import(pathToFileURL(path.join(repo, 'scripts', 'build-dist.mjs')).href);
   const drift = checkDist();
-  if (!drift.length) ok('plugin/ matches source (skills + hooks + commands + manifest); no scripts/platform-configs leaked');
+  if (!drift.length) ok('plugin/ matches source (skills + hooks + commands + assets + manifest and icon); no scripts/platform-configs leaked');
   else for (const d of drift) fail(d);
 } catch (e) { fail(`plugin/ dist check: ${e.message}`); }
 

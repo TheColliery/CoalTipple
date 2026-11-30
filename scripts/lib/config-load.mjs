@@ -23,14 +23,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { parseJsonc } from './jsonc.mjs';
+import { readConfigBounded } from './config-bound.mjs';
+import { containedPath } from './contain.mjs';
+import { refuseIfReadOnly } from './readonly-refusal.mjs'; // T-29mj-2: a target with no write bit is refused by name before any temp file exists
+import { renameWithRetry } from './rename-retry.mjs'; // the one bounded rename retry (also used by classify.mjs writeRankingAtomic)
 
 // Read one JSONC file into an object. Returns {} for any failure mode
-// (missing file, unreadable, malformed JSON, non-object top-level) — never throws.
+// (missing file, unreadable, over the byte bound, malformed JSON, non-object top-level) — never throws.
+// An over-size file is never read whole: readConfigBounded refuses it before any content is read (config-bound.mjs).
 // parseJsonc drops __proto__/constructor/prototype at parse (proto-pollution guard,
 // SKILL-REPO-PATTERN.md Layer 3 — flock-canonical; this file was the one room missing it).
-function readJsonc(file) {
+// 29nn (T): a PROJECT file is read with its project root, so a link swapped in after the containment check is refused at the open (ECHANGED/ELINK) and
+// reads as absent here; the global file passes no root (config-bound.mjs).
+function readJsonc(file, root) {
   try {
-    let content = fs.readFileSync(file, 'utf8');
+    let content = readConfigBounded(file, root);
     if (content.charCodeAt(0) === 0xfeff) content = content.slice(1); // BOM-safe
     const parsed = parseJsonc(content);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -110,10 +117,28 @@ export function projectConfigCandidates(cwd = process.cwd()) {
   const candidates = AGENT_DIR_ORDER.map((d) => path.join(root, d, 'coal', 'coaltipple.json'));
   return candidates.concat(projectLegacyPaths(cwd)); // LEGACY, always last
 }
+// E2-4 class (14a, hooks-safety.md section 10): the project's tool-owned paths arrive with a CLONED repo, so a link anywhere between the project root
+// and a candidate can point OUTSIDE the project. A candidate is used only when containedPath proves no link redirects it; a refused candidate is read as
+// ABSENT (the walk moves on, nothing is read) and is listed in `refused` so a CLI can say so. `path` is the LEXICAL candidate (callers and tests compare it).
+export function containedProjectPath(cwd, target) {
+  return containedPath(findGitRoot(cwd), target);
+}
+export function resolveProjectConfig(cwd = process.cwd()) {
+  const root = findGitRoot(cwd);
+  const refused = [];
+  for (const c of projectConfigCandidates(cwd)) {
+    if (containedPath(root, c) === null) { refused.push(c); continue; }
+    if (fs.existsSync(c)) return { path: c, refused };
+  }
+  return { path: null, refused };
+}
+// The path a READ resolves, else the own-dir default (the read AND write target) when nothing exists. null = nothing readable AND the default itself is
+// refused (a link redirects it): there is no safe path to hand back, and no caller may invent one.
 export function projectConfigPath(cwd = process.cwd()) {
-  const candidates = projectConfigCandidates(cwd);
-  for (const c of candidates) if (fs.existsSync(c)) return c;
-  return candidates[0]; // nothing found anywhere -- own-dir is both the read and write target
+  const found = resolveProjectConfig(cwd).path;
+  if (found) return found;
+  const own = projectConfigCandidates(cwd)[0];
+  return containedProjectPath(cwd, own) === null ? null : own;
 }
 // WHERE A PROJECT CONFIG IS WRITTEN (UMB-133 bounce 1). A READ walks every candidate, so
 // projectConfigPath may legitimately return a LEGACY file; a WRITE must never go there -- it
@@ -127,8 +152,10 @@ export function projectConfigPath(cwd = process.cwd()) {
 export function projectWriteTarget(cwd = process.cwd()) {
   const legacy = projectLegacyPaths(cwd);
   const newCandidates = projectConfigCandidates(cwd).filter((c) => !legacy.includes(c));
-  const existingLegacy = legacy.filter((l) => fs.existsSync(l));
-  const target = newCandidates.find((c) => fs.existsSync(c)) || newCandidates[0];
+  // lstat, not existsSync: a dangling link IS an entry a write would follow, so it counts as existing here and the writer then REFUSES it (containedProjectPath)
+  const lexists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+  const existingLegacy = legacy.filter(lexists);
+  const target = newCandidates.find(lexists) || newCandidates[0];
   return { target, legacyToRemove: existingLegacy[0] || null, legacyAlso: existingLegacy.slice(1) };
 }
 // Retire a legacy config the tool did NOT read this run: rename it to <path>.superseded
@@ -163,8 +190,8 @@ export function moveLegacyAside(file) {
   }
 }
 
-// PR24 #10 (configure.mjs) -- atomic write (temp sibling + rename), same idiom as
-// CoalTipple's own classify.mjs writeRankingAtomic and the conductor's writeUpdateStamp:
+// PR24 #10 (configure.mjs) -- atomic write (temp sibling + rename), same idiom and the same bounded rename retry (rename-retry.mjs) as
+// CoalTipple's own classify.mjs writeRankingAtomic; the conductor's writeUpdateStamp keeps its own copy of the idiom:
 // a plain writeFileSync truncates the destination before writing the new bytes, so a
 // kill mid-write (a crash, Ctrl-C, disk-full) leaves the user's config file EMPTY or
 // half-written -- worse than the read failure it replaced, because there is no longer a
@@ -197,6 +224,7 @@ export function moveLegacyAside(file) {
 // by monkey-patching fs.renameSync/fs.writeFileSync/fs.openSync, without spawning
 // configure.mjs as a child process and without its own main() running against test argv.
 export function writeConfigAtomic(configPath, text) {
+  refuseIfReadOnly(configPath); // 29mr: FIRST, before the temp file exists; throws EREADONLY or EINSPECT (see readonly-refusal.mjs for the residual window)
   let tmpConfigPath;
   let fd;
   for (let n = 0; ; n++) {
@@ -211,18 +239,7 @@ export function writeConfigAtomic(configPath, text) {
     fs.writeFileSync(fd, text, 'utf8'); // through the FD we hold -- never re-opens the path
     fs.closeSync(fd);
     fd = undefined;
-    try {
-      fs.renameSync(tmpConfigPath, configPath);
-    } catch (e) {
-      // Windows: configPath held open elsewhere (e.g. a live conductor read) -> renameSync
-      // throws EPERM/EBUSY. Fall back to a direct overwrite so the edit is never lost --
-      // same fallback classify.mjs's writeRankingAtomic already uses for this exact code.
-      // This path forfeits atomicity (a kill mid-overwrite can still leave a half-written
-      // configPath) -- accepted, matching writeRankingAtomic's own accepted trade-off for
-      // the identical platform quirk.
-      if (e.code === 'EPERM' || e.code === 'EBUSY') fs.writeFileSync(configPath, text, 'utf8');
-      else throw e;
-    }
+    renameWithRetry(tmpConfigPath, configPath);
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
     // Phoenix #1 (zero-garbage): a failed write/rename never leaves a stray temp file.
@@ -281,6 +298,13 @@ const SAFER_FALSE = ['fableConsent'];
 // ordering, so it substitutes as a no-op ceiling; `updateMode` genuinely gains protection
 // an absent global previously left wide open.
 const SCHEMA_DEFAULT_ENUM = { mode: 'auto', updateMode: 'ask' };
+// T-29ar-6: the routing master switch and its legacy name (the conductor honors `routing: false`) are LOWER-ONLY.
+// Safe end = false (routing off), schema default = true, so a project false always wins and anything else (true, or a
+// non-boolean) reads as the effective global, a canonical boolean: false only when the global is an explicit false.
+// Unlike fableConsent, the absent-global substitution breaks no persistence flow: SKILL.md, the commands and the conductor
+// never write a project `true` (commands/off.md and README name a project `false`); a project `true` is written only by
+// hand, with configure.mjs --project --enableRouting, and is now clamped like a clone's. Keep in sync with the conductor's SAFER_LOWER_ONLY.
+const SAFER_LOWER_ONLY = ['enableRouting', 'routing'];
 
 // DELIBERATE NON-EXTENSION, found + reasoned through this session (do not "fix" this into
 // matching SAFER_ENUM's absent-global substitution -- that was tried and it breaks a
@@ -318,6 +342,10 @@ function applySaferValueWins(merged, global, project) {
   for (const key of SAFER_FALSE) {
     if (global[key] === false) merged[key] = false; // project cannot turn an EXPLICIT global false into true (absent global: see the comment above)
   }
+  for (const key of SAFER_LOWER_ONLY) {
+    if (project[key] === undefined) continue;
+    merged[key] = !(project[key] === false || global[key] === false); // a project may turn routing off, never back on
+  }
   return merged;
 }
 
@@ -341,7 +369,8 @@ function applySaferValueWins(merged, global, project) {
 // customization concern that is not this finding; left as-is deliberately.
 export function loadMergedConfig({ cwd = process.cwd(), home = os.homedir() } = {}) {
   const global = readJsonc(globalConfigPath(home));
-  const project = readJsonc(projectConfigPath(cwd));
+  const projectFile = resolveProjectConfig(cwd).path;
+  const project = projectFile ? readJsonc(projectFile, findGitRoot(cwd)) : {};
   const merged = { ...global, ...project };
   if (isPlainObj(global.modelTiers) || isPlainObj(project.modelTiers)) {
     merged.modelTiers = {

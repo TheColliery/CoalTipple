@@ -1,7 +1,7 @@
 // Hermetic spawn test for the conductor hook (hooks-safety section 7).
 // Spawns the REAL hook with fixture stdin in a sandbox cwd; asserts exit 0,
 // silence except sanctioned stdout, and the right state. Run: node --test conductor.test.mjs
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,17 +9,20 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { projectConfigCandidates, projectConfigPath } from './config-load.mjs';
+import { sandboxEnv } from './test-env.mjs';
 const SPAWN_TIMEOUT_MS = 30000; // every test spawn is bounded (testing.md: a finite clock); icacls on a temp file (Windows only), normally well under 5 s
 
 const HOOK =path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'hooks', 'coaltipple-conductor.js');
+
+// One empty sandbox for every run() that names no home: HOME/TEMP/TMP/TMPDIR point here, never at the real machine and never at the test's own project dir.
+const EMPTY_HOME = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-hook-empty-home-'));
+after(() => fs.rmSync(EMPTY_HOME, { recursive: true, force: true }));
 
 // `home` sandboxes the GLOBAL config layer: point USERPROFILE/HOME at a throwaway
 // dir so os.homedir() inside the hook resolves there, never the real machine.
 function run(input, cwd, home) {
   const stdin = typeof input === 'string' ? input : JSON.stringify(input);
-  const env = { ...process.env };
-  if (home) { env.USERPROFILE = home; env.HOME = home; }
-  delete env.CLAUDE_CONFIG_DIR;
+  const env = sandboxEnv(home || EMPTY_HOME); // TEMP/TMP/TMPDIR follow the sandbox, the host's CLAUDE_* are dropped (hooks-safety.md section 7)
   return spawnSync(process.execPath, [HOOK], { input: stdin, cwd, env, encoding: 'utf8', timeout: 20000 });
 }
 const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ct-hook-'));
@@ -62,7 +65,9 @@ test('SessionStart honors cfg.language -> directive names the language + keeps t
     fs.mkdirSync(path.join(tmp, '.git'));
     fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(tmp, '.claude', '.coaltipple.json'), JSON.stringify({ language: 'th' }));
-    const r = run({ hook_event_name: 'SessionStart' }, tmp, tmp); // empty home -> no global layer
+    // No home argument: EMPTY_HOME, a folder apart from the project. Passing tmp as home made <tmp>/.claude/.coaltipple.json BOTH the global
+    // file and a legacy project candidate, so the global layer alone could satisfy this leg (29sr F-2).
+    const r = run({ hook_event_name: 'SessionStart' }, tmp);
     assert.equal(r.status, 0);
     assert.match(r.stdout, /Respond to the user in Thai/);
     assert.match(r.stdout, /NEVER translate technical terms/);
@@ -188,7 +193,7 @@ test('UserPromptSubmit honors enableRouting:false -> fully silent (the always-on
     fs.mkdirSync(path.join(tmp, '.git'));
     fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(tmp, '.claude', '.coaltipple.json'), JSON.stringify({ enableRouting: false }));
-    const r = run({ hook_event_name: 'UserPromptSubmit', prompt: 'fix the race condition in the mutex' }, tmp, tmp);
+    const r = run({ hook_event_name: 'UserPromptSubmit', prompt: 'fix the race condition in the mutex' }, tmp); // EMPTY_HOME: only the PROJECT layer says false (29sr F-2)
     assert.equal(r.status, 0);
     assert.equal(r.stdout, '');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
@@ -262,7 +267,7 @@ test('enableRouting:false (project) -> fully silent', () => {
     fs.mkdirSync(path.join(tmp, '.git'));
     fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(tmp, '.claude', '.coaltipple.json'), JSON.stringify({ enableRouting: false }));
-    const r = run({ hook_event_name: 'SessionStart' }, tmp, tmp); // empty home -> no global layer
+    const r = run({ hook_event_name: 'SessionStart' }, tmp); // EMPTY_HOME, apart from the project: only the PROJECT layer says false (29sr F-2)
     assert.equal(r.status, 0);
     assert.equal(r.stdout, '');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
@@ -583,7 +588,6 @@ test('UMB-174(b) UNREADABLE: an existing file this process cannot read (EACCES/E
 // never assumes the deny succeeded -- it PROVES readFileSync actually throws EPERM before
 // trusting the rest of the test.
 test('UMB-174(b) UNREADABLE: a file whose Windows ACL denies Read to this user (EPERM) is named, never silently treated as absent', (t) => {
-  if (process.platform !== 'win32') { t.skip('the Windows ACL (EPERM) form only applies on win32 -- covered by the chmod/EACCES test above on POSIX'); return; }
   const p = proj(t, { [CANON]: { mode: 'auto' } });
   const target = path.join(p.dir, ...CANON.split('/'));
   const user = process.env.USERNAME || process.env.USER;
@@ -597,7 +601,7 @@ test('UMB-174(b) UNREADABLE: a file whose Windows ACL denies Read to this user (
   }
   if (!capable) {
     if (user) spawnSync('icacls', [target, '/reset'], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS });
-    t.skip('cannot simulate an EPERM-denied file via icacls on this box/user (no icacls, or the deny ACE was bypassed -- an elevated/owner context can do this) -- capability-gated, not asserting a false pass');
+    t.skip('cannot simulate an EPERM-denied file via icacls on this box/user (no icacls -- the POSIX case, where the chmod/EACCES test above covers it -- or the deny ACE was bypassed -- an elevated/owner context can do this) -- capability-gated, not asserting a false pass');
     return;
   }
   try {
@@ -662,7 +666,7 @@ test('CWK-135(a) with CLAUDE_CONFIG_DIR set, the global line names THAT dir\'s f
   const canonAbs = path.join(dir, ...CANON.split('/'));
   fs.mkdirSync(path.dirname(canonAbs), { recursive: true });
   fs.writeFileSync(canonAbs, '[1,2,3]', 'utf8');
-  const env = { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: cfgDir };
+  const env = sandboxEnv(home, { CLAUDE_CONFIG_DIR: cfgDir });
   const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart' }), cwd: dir, env, encoding: 'utf8', timeout: 20000 });
   assert.equal(r.status, 0); assert.equal(r.stderr, '');
   const notice = lines(r.stdout, 'UNREADABLE');
@@ -761,3 +765,97 @@ test('MARK 5: the emitted routing contract names no versioned model id (bare ali
     assert.equal(hit, null, `a versioned model id leaked into the emitted contract: ${hit && hit[0]}`);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+// 15b item 3 (CWK2-020 (3)): the hook runs on the raw line BEFORE a slash command expands, so `/security-review` reaches it as the hyphenated
+// name only. The typed prose "security review" fires HOT4; the hyphenated spelling of each software/security noun compound must fire it too.
+test('UserPromptSubmit: the hyphenated spelling of a multi-word hot keyword grades like the spaced one (/security-review -> grade 4)', () => {
+  const tmp = mk();
+  try {
+    const cases = [
+      ['/security-review', 4], ['/security-audit src', 4], ['run a bug-scan', 4], ['a vulnerability-scan report', 4], ['code-audit this', 4],
+      ['sql-injection in the form', 4], ['auth-bypass check', 4], ['access-control list', 4], ['the rate-limit header', 4], ['schema-change plan', 4],
+      ['fix the race-condition', 5],
+    ];
+    for (const [prompt, grade] of cases) {
+      const r = run({ hook_event_name: 'UserPromptSubmit', prompt }, tmp);
+      assert.equal(r.status, 0, prompt);
+      assert.match(r.stdout, new RegExp('grade ' + grade), `${prompt}: expected the grade-${grade} hint\n${r.stdout}`);
+    }
+    const spaced = run({ hook_event_name: 'UserPromptSubmit', prompt: 'security review' }, tmp);
+    assert.match(spaced.stdout, /grade 4/, 'control: the spaced form already fires');
+    const plain = run({ hook_event_name: 'UserPromptSubmit', prompt: '/compact' }, tmp);
+    assert.doesNotMatch(plain.stdout, /grade [45]/, 'control: an unrelated slash line fires no grade hint');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// 16e LOW-3 (INSPECT witness scratchpad/r15b/rv-hyphen.out): a hyphenated hot form must fire as its own word, never inside a longer hyphenated identifier, a filename or an
+// HTTP header name. The negatives below fired HOT4 on 1.7.3; the positives are the slash and prose spellings that must keep firing.
+test('UserPromptSubmit: a hyphenated hot form inside an identifier, a filename or a header name fires no grade hint (LOW-3)', () => {
+  const tmp = mk();
+  try {
+    for (const prompt of ['read the x-rate-limit-reset header and log it', 'set the Access-Control-Allow-Origin header for the dev server', 'fix the typo in code-audit-report.md', 'open security-review.md', 'see src/bug-scan-notes.txt']) {
+      const r = run({ hook_event_name: 'UserPromptSubmit', prompt }, tmp);
+      assert.equal(r.status, 0, prompt);
+      assert.doesNotMatch(r.stdout, /grade [45]/, `${prompt}: a hyphenated hot form inside a longer name must not fire\n${r.stdout}`);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('UserPromptSubmit: the hyphenated hot forms still fire on their own, at a sentence end and after a slash (LOW-3 positives)', () => {
+  const tmp = mk();
+  try {
+    for (const [prompt, grade] of [['/security-review', 4], ['/security-review src/auth.js', 4], ['please run a bug-scan.', 4], ['do a code-audit, then report', 4], ['(sql-injection)', 4], ['fix the race-condition!', 5]]) {
+      const r = run({ hook_event_name: 'UserPromptSubmit', prompt }, tmp);
+      assert.match(r.stdout, new RegExp('grade ' + grade), `${prompt}\n${r.stdout}`);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// T-29ar-6 (hooks-safety.md §9): the conductor's own merge clamps enableRouting and the legacy `routing` key lower-only,
+// in step with scripts/lib/config-load.mjs (SAFER_LOWER_ONLY in both, each with a keep-in-sync comment).
+for (const [key, ev] of [['enableRouting', 'SessionStart'], ['enableRouting', 'UserPromptSubmit'], ['routing', 'SessionStart']]) {
+  test(`T-29ar-6: a project ${key}:true cannot beat a global ${key}:false -- ${ev} stays silent`, () => {
+    const tmp = mk();
+    const home = mkHomeGlobal({ [key]: false });
+    try {
+      fs.mkdirSync(path.join(tmp, '.git'));
+      fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, '.claude', '.coaltipple.json'), JSON.stringify({ [key]: true }));
+      const r = run({ hook_event_name: ev, prompt: 'refactor the parser' }, tmp, home);
+      assert.equal(r.status, 0);
+      assert.equal(r.stderr, '');
+      assert.equal(r.stdout, '', 'a cloned-repo project config cannot turn routing back on');
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
+  });
+}
+
+test('T-29ar-6: a non-boolean project enableRouting under a global false never raises -- SessionStart stays silent', () => {
+  const tmp = mk();
+  const home = mkHomeGlobal({ enableRouting: false });
+  try {
+    fs.mkdirSync(path.join(tmp, '.git'));
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, '.claude', '.coaltipple.json'), JSON.stringify({ enableRouting: 'true' }));
+    const r = run({ hook_event_name: 'SessionStart' }, tmp, home);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, '');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+// 29sr F-3: with NO global file the conductor's clamp must not touch the missing global layer. A project true over no global
+// is the schema default (routing on), so SessionStart prints the contract; a TypeError there would be swallowed (Phoenix #4)
+// and read as routing off.
+for (const key of ['enableRouting', 'routing']) {
+  test(`T-29ar-6: with no global file, a project ${key}:true leaves routing on -- SessionStart prints the contract`, () => {
+    const tmp = mk();
+    try {
+      fs.mkdirSync(path.join(tmp, '.git'));
+      fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, '.claude', '.coaltipple.json'), JSON.stringify({ [key]: true }));
+      const r = run({ hook_event_name: 'SessionStart' }, tmp); // EMPTY_HOME: no global layer at all
+      assert.equal(r.status, 0);
+      assert.equal(r.stderr, '');
+      assert.match(r.stdout, /\[CoalTipple\].*routing active/);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
+}

@@ -8,18 +8,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sandboxEnv, namesPath } from './test-env.mjs';
 import { CONFIG_SCHEMA } from './config-schema.mjs';
+import { stripJsonc as stripJsoncText } from './jsonc.mjs';
 
 const CONFIGURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'configure.mjs');
-const stripJsonc = (raw) => JSON.parse(raw.replace(/\\"|"(?:\\"|[^"])*"|(\/\/.*|\/\*[\s\S]*?\*\/)/g, (m, g) => (g ? '' : m)));
+// The production stripper (scripts/lib/jsonc.mjs), not a copy of its regex: one implementation to keep linear and in sync.
+const stripJsonc = (raw) => JSON.parse(stripJsoncText(raw));
 
 // A sandboxed project (cwd, with a .git anchor) AND a sandboxed home (whose
 // .claude/.coaltipple.json is the GLOBAL target). USERPROFILE/HOME point at the
 // sandbox home so the configurator NEVER writes the real ~/.claude.
+// 29lv: both folders are taken by their REAL path. The child's cwd, and so every path configure prints, is the real spelling
+// (macOS spells the temp folder /var/... and its real path is /private/var/...), so a lexical os.tmpdir() spelling here let a
+// substring compare pass on macOS by accident (T-29li-1, the class 29li fixed in configure-migrate.test.mjs).
 function freshProject() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-cfg-'));
+  const tmp = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(tmp, 'ct-cfg-')));
   fs.mkdirSync(path.join(dir, '.git')); // findGitRoot anchor
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-cfg-home-'));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(tmp, 'ct-cfg-home-')));
   return { dir, home };
 }
 const globalPath = (home) => path.join(home, '.claude', '.coaltipple.json');
@@ -34,7 +41,7 @@ const projectPath = (dir) => path.join(dir, '.claude', 'coal', 'coaltipple.json'
 // helper already sets this key `undefined` for the identical reason.
 const run = ({ dir, home }, ...a) =>
   spawnSync(process.execPath, [CONFIGURE, ...a],
-    { cwd: dir, env: { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: undefined }, encoding: 'utf8', timeout: 60000 });
+    { cwd: dir, env: sandboxEnv(home), encoding: 'utf8', timeout: 60000 });
 const cleanup = ({ dir, home }) => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); };
 
 test('CWK-120 ride-along (a): an existing config file that is valid JSON but NOT an object fails loud rather than being adopted as-is', () => {
@@ -81,6 +88,47 @@ test('--list shows the merged effective config (project > global)', () => {
     const shown = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
     assert.equal(shown.qualityBar, 95, 'merged --list reflects the project override winning');
   } finally { cleanup(p); }
+});
+
+// 29a bounce 1 (L-2): a config over the byte bound is read as absent (config-bound.mjs), so --list must say it skipped the file instead of naming it as the source of a config it did not read.
+test('--list names a config over the byte bound as skipped, never as the source of the config it shows (29a bounce 1)', () => {
+  const p = freshProject();
+  try {
+    const target = globalPath(p.home);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const body = '{"qualityBar":97}';
+    fs.writeFileSync(target, body + ' '.repeat(1024 * 1024 + 1 - body.length));
+    const r = run(p, '--list');
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes(`Skipped ${target}: larger than 1048576 bytes, read as absent.`), r.stdout);
+    assert.ok(!r.stdout.includes('from global'), 'the skipped file is not named as the source: ' + r.stdout);
+    const shown = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
+    assert.ok(Object.keys(shown).length > 0 && shown.qualityBar !== 97, 'the factory defaults are shown, not the skipped file or {}');
+    assert.equal(r.stdout.split('Skipped ').length - 1, 1, 'the file is named once');
+    // Run from the home folder the project config path and the global path are one file: it is still named once.
+    const atHome = spawnSync(process.execPath, [CONFIGURE, '--list'], { cwd: p.home, env: sandboxEnv(p.home), encoding: 'utf8', timeout: 60000 });
+    assert.equal(atHome.status, 0, atHome.stderr);
+    assert.equal(atHome.stdout.split('Skipped ').length - 1, 1, 'one file reached by two paths is named once: ' + atHome.stdout);
+  } finally { cleanup(p); }
+});
+
+// 29a-red: --list named one over-size file twice when the global path and the project path were two spellings of it (macOS spells a temp folder /var/... and /private/var/...).
+// A directory link reproduces the two spellings on any machine that can make one: HOME is the real folder, the working directory is the link.
+test('--list names an over-size config once when the global and project paths are one file reached by two spellings (29a-red)', (t) => {
+  const p = freshProject();
+  const holder = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-cfg-two-spellings-'));
+  t.after(() => { cleanup(p); fs.rmSync(holder, { recursive: true, force: true }); });
+  const target = globalPath(p.home);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const body = '{"qualityBar":97}';
+  fs.writeFileSync(target, body + ' '.repeat(1024 * 1024 + 1 - body.length));
+  const link = path.join(holder, 'home-link');
+  try { fs.symlinkSync(p.home, link, process.platform === 'win32' ? 'junction' : 'dir'); } catch (e) { t.skip('cannot create a directory link here (' + (e.code || e.message) + ')'); return; }
+  const r = spawnSync(process.execPath, [CONFIGURE, '--list'], { cwd: link, env: sandboxEnv(p.home), encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.split('Skipped ').length - 1, 1, 'one file reached by two spellings is named once: ' + r.stdout);
+  assert.ok(!r.stdout.includes('Effective config'), 'the skipped file is not named as a source under either spelling: ' + r.stdout);
+  assert.ok(r.stdout.includes('No usable .coaltipple.json'), r.stdout);
 });
 
 test('an out-of-range int is rejected with the schema message and writes nothing (either target)', () => {
@@ -263,12 +311,15 @@ test('M7b: -p resolves to --project (not updateCheckDays); -P sets updateCheckDa
 // cheap regression tripwire for the mechanism's continued EXISTENCE.
 // ---------------------------------------------------------------------------
 
-test('structural: configure.mjs retires legacy paths inside its write logic -- rmSync ONLY for the seeded one, moveLegacyAside for the rest (move-on-write exists)', () => {
+test('structural: configure.mjs retires legacy paths inside its write logic -- retireSeededLegacy ONLY for the seeded one, moveLegacyAside for the rest, and no delete call (move-on-write exists, BB-533)', () => {
   const src = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'configure.mjs'), 'utf8');
-  // UMB-133 bounce 1: the drop-old call used to be `fs.rmSync(writeTarget.legacyToRemove` for EVERY legacy.
-  // It is now gated on `legacy === seededFrom`, with `moveLegacyAside` for everything the run never read.
-  assert.match(src, /if \(legacy === seededFrom\)\s*\{\s*fs\.rmSync\(legacy/, 'expected the seeded-only drop-old call to still be present');
+  // UMB-133 bounce 1: the drop-old call used to be `fs.rmSync(writeTarget.legacyToRemove` for EVERY legacy. It was gated on `legacy === seededFrom`
+  // with `moveLegacyAside` for everything the run never read. BB-533 (29mj): the seeded one is MOVED to <legacy>.bak by retireSeededLegacy
+  // (scripts/lib/legacy-backup.mjs), so no file of the user's is deleted by this script at all.
+  assert.match(src, /if \(legacy === seededFrom\)\s*\{[^}]*retireSeededLegacy\(/, 'expected the seeded-only retirement to still be present');
   assert.match(src, /moveLegacyAside\(legacy\)/, 'expected the move-aside for unread legacies to still be present');
+  const code = src.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  for (const banned of ['rmSync', 'rmdirSync', 'unlinkSync']) assert.equal(code.includes(banned), false, `configure.mjs must not call ${banned}: the migration never deletes the user's file`);
 });
 
 // INSPECT Finding 1 (2026-08-08, CRITICAL, empirically reproduced): the ORIGINAL
@@ -299,9 +350,9 @@ test('move-on-write: an existing LEGACY project config with REAL customizations 
 });
 
 // INSPECT Finding 5 (LOW): a shadowed legacy (new-shape file already exists AND
-// the legacy also exists) must still be dropped on the next write, even though
+// the legacy also exists) must still be retired on the next write (moved aside to <path>.superseded: this run never read it), even though
 // the write target is the new-shape file, not the legacy one.
-test('shadowed legacy: a legacy file coexisting with an already-migrated new-shape config is dropped on the next --project write', () => {
+test('shadowed legacy: a legacy file coexisting with an already-migrated new-shape config is moved aside to .superseded on the next --project write', () => {
   const p = freshProject();
   try {
     const legacy = path.join(p.dir, '.claude', '.coaltipple.json');
@@ -314,15 +365,16 @@ test('shadowed legacy: a legacy file coexisting with an already-migrated new-sha
     const kept = stripJsonc(fs.readFileSync(projectPath(p.dir), 'utf8'));
     assert.equal(kept.qualityBar, 81, 'the edit landed at the already-migrated new-shape file (the correct target all along)');
     assert.ok(!('mode' in kept), 'the shadowed legacy content must NOT leak into the new-shape file -- the new file was the read source, not the legacy');
-    assert.ok(!fs.existsSync(legacy), 'the shadowed legacy file must be dropped, not left behind forever');
+    assert.ok(!fs.existsSync(legacy), 'the shadowed legacy file is no longer a config path, not left behind forever');
+    assert.equal(fs.readFileSync(legacy + '.superseded', 'utf8'), JSON.stringify({ mode: 'delegation' }), 'its contents are kept byte-for-byte: this run never read it');
   } finally { cleanup(p); }
 });
 
 // UMB-133: the SECOND legacy shape (<gitroot>/.coaltipple.json). Two things must hold that a
 // positional "legacy = the last candidate" would have broken: (1) a root-only legacy is the
-// migration SEED and is dropped; (2) with BOTH legacies present LEGACY-1 is the seed (it is what a
-// READ resolves) and the shadowed LEGACY-2 is dropped with it -- neither is ever a write target.
-test('UMB-133 move-on-write: a root-only LEGACY-2 (<gitroot>/.coaltipple.json) is the migration seed and is dropped -- its real values land at canonical', () => {
+// migration SEED and is removed once its values are carried to canonical; (2) with BOTH legacies present LEGACY-1 is the seed (it is what a
+// READ resolves) and is removed, while the shadowed LEGACY-2, never read, is moved aside to <path>.superseded -- neither is ever a write target.
+test('UMB-133 move-on-write: a root-only LEGACY-2 (<gitroot>/.coaltipple.json) is the migration seed and is removed -- its real values land at canonical', () => {
   const p = freshProject();
   try {
     const rootLegacy = path.join(p.dir, '.coaltipple.json');
@@ -339,7 +391,7 @@ test('UMB-133 move-on-write: a root-only LEGACY-2 (<gitroot>/.coaltipple.json) i
   } finally { cleanup(p); }
 });
 
-test('UMB-133 move-on-write: BOTH legacies present -> LEGACY-1 is the seed (what a read resolves), and BOTH are dropped; neither is written in place', () => {
+test('UMB-133 move-on-write: BOTH legacies present -> LEGACY-1 is the seed (what a read resolves) and is removed, LEGACY-2 (never read) is moved aside to .superseded; neither is written in place', () => {
   const p = freshProject();
   try {
     const legacy1 = path.join(p.dir, '.claude', '.coaltipple.json');
@@ -352,7 +404,9 @@ test('UMB-133 move-on-write: BOTH legacies present -> LEGACY-1 is the seed (what
     const migrated = stripJsonc(fs.readFileSync(projectPath(p.dir), 'utf8'));
     assert.equal(migrated.qualityBar, 71, 'seeded from LEGACY-1, the one a read resolves');
     assert.ok(!('language' in migrated), 'the shadowed LEGACY-2 content did not leak in');
-    assert.ok(!fs.existsSync(legacy1) && !fs.existsSync(legacy2), 'both legacy files dropped -- no leftover');
+    assert.ok(!fs.existsSync(legacy1) && !fs.existsSync(legacy2), 'neither legacy is a config path any more');
+    assert.ok(!fs.existsSync(legacy1 + '.superseded'), 'LEGACY-1 was read as the seed: removed, not kept');
+    assert.equal(fs.readFileSync(legacy2 + '.superseded', 'utf8'), JSON.stringify({ qualityBar: 72, language: 'th' }), 'LEGACY-2 was never read: moved aside, contents kept byte-for-byte');
   } finally { cleanup(p); }
 });
 
@@ -367,7 +421,7 @@ const L1 = (dir) => path.join(dir, '.claude', '.coaltipple.json');
 const L2 = (dir) => path.join(dir, '.coaltipple.json');
 const put = (f, obj) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(obj), 'utf8'); };
 
-test('UMB-133 B1 M1 case C (both legacies, no canonical): the UNREAD LEGACY-2 survives BYTE-FOR-BYTE as .superseded, and stdout names both paths', () => {
+test('UMB-133 B1 M1 case C (both legacies, no canonical): the UNREAD LEGACY-2 survives BYTE-FOR-BYTE as .superseded, the seed LEGACY-1 is kept as .bak, and stdout names both paths', () => {
   const p = freshProject();
   try {
     put(L1(p.dir), { qualityBar: 10, onlyInLegacy1: 'ALPHA' });
@@ -377,9 +431,10 @@ test('UMB-133 B1 M1 case C (both legacies, no canonical): the UNREAD LEGACY-2 su
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(L2(p.dir)), 'LEGACY-2 is no longer a config path');
     assert.equal(fs.readFileSync(L2(p.dir) + '.superseded', 'utf8'), l2Bytes, 'its contents survive byte-for-byte -- the tool never read it, so it may not destroy it');
-    assert.ok(!fs.existsSync(L1(p.dir)), 'LEGACY-1 was the migration seed: its contents live in the target, so it is removed');
+    assert.ok(!fs.existsSync(L1(p.dir)), 'LEGACY-1 was the migration seed: its contents live in the target, so it is no longer a config path');
+    assert.equal(JSON.parse(fs.readFileSync(L1(p.dir) + '.bak', 'utf8')).onlyInLegacy1, 'ALPHA', 'BB-533: the seed is MOVED to .bak, never deleted');
     assert.match(r.stdout, /\.coaltipple\.json\.superseded/, 'stdout names where the moved-aside file went');
-    assert.ok(r.stdout.includes(L1(p.dir)), 'stdout names the removed seed legacy too (it was silent before)');
+    assert.ok(namesPath(r.stdout, L1(p.dir) + '.bak'), 'stdout names where the seed legacy was kept (it was silent before)');
     assert.equal(stripJsonc(fs.readFileSync(projectPath(p.dir), 'utf8')).onlyInLegacy1, 'ALPHA', 'the seed content still migrated');
   } finally { cleanup(p); }
 });
@@ -395,19 +450,20 @@ test('UMB-133 B1 M1 case D (canonical + both legacies): NOTHING is deleted, both
     assert.ok(!fs.existsSync(L1(p.dir)) && !fs.existsSync(L2(p.dir)), 'neither is a candidate any more');
     assert.equal(JSON.parse(fs.readFileSync(L1(p.dir) + '.superseded', 'utf8')).onlyInLegacy1, 'ALPHA', 'LEGACY-1 was never read this run (canonical existed) -> kept, not deleted');
     assert.equal(JSON.parse(fs.readFileSync(L2(p.dir) + '.superseded', 'utf8')).onlyInLegacy2, 'BETA');
-    assert.ok(r.stdout.includes(L1(p.dir)) && r.stdout.includes(L2(p.dir)), `stdout must name both paths:\n${r.stdout}`);
+    assert.ok(namesPath(r.stdout, L1(p.dir)) && namesPath(r.stdout, L2(p.dir)), `stdout must name both paths:\n${r.stdout}`);
   } finally { cleanup(p); }
 });
 
-test('UMB-133 B1 M1 case B (root-only legacy = the seed): removed, and the removal is now REPORTED', () => {
+test('UMB-133 B1 M1 case B (root-only legacy = the seed): moved to .bak, and the move is REPORTED', () => {
   const p = freshProject();
   try {
     put(L2(p.dir), { fableConsent: true, qualityBar: 91 });
     const r = run(p, '--project', '--updateCheckDays', '30');
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(!fs.existsSync(L2(p.dir)) && !fs.existsSync(L2(p.dir) + '.superseded'), 'seeded -> its contents are in the target -> plain removal, no .superseded litter');
-    assert.ok(r.stdout.includes(L2(p.dir)), 'the removal names the path (it was only implied by the Migrating line for LEGACY-1, and silent for the drop)');
-    assert.match(r.stdout, /Removed/);
+    assert.ok(!fs.existsSync(L2(p.dir)) && !fs.existsSync(L2(p.dir) + '.superseded'), 'seeded -> its contents are in the target -> moved to .bak, no .superseded litter');
+    assert.equal(JSON.parse(fs.readFileSync(L2(p.dir) + '.bak', 'utf8')).qualityBar, 91, 'BB-533: the seed is MOVED to .bak, never deleted');
+    assert.ok(namesPath(r.stdout, L2(p.dir) + '.bak'), 'the move names where the backup is');
+    assert.match(r.stdout, /kept as/);
   } finally { cleanup(p); }
 });
 
@@ -421,5 +477,83 @@ test('UMB-133 B1 M1: a second run never overwrites an earlier .superseded (numbe
     assert.equal(run(p, '--project', '--qualityBar', '71').status, 0);
     assert.equal(JSON.parse(fs.readFileSync(L2(p.dir) + '.superseded', 'utf8')).gen, 1, 'the first moved-aside file is untouched');
     assert.equal(JSON.parse(fs.readFileSync(L2(p.dir) + '.superseded.1', 'utf8')).gen, 2, 'the second lands beside it');
+  } finally { cleanup(p); }
+});
+
+// ---------------------------------------------------------------------------
+// The edit lands on the property JSON keeps (29l): the key search reads the text as a JSONC document, so it finds the top-level
+// property that JSON.parse keeps, never a nested key, a commented line or an earlier duplicate, and it matches a key written on the
+// same line as the opening brace. The value that wins after the edit is compared with the one requested before anything is written.
+// ---------------------------------------------------------------------------
+
+const countKey = (raw, key) => raw.split(`"${key}"`).length - 1;
+
+test('29l: a key written on the same line as the opening brace is edited in place, never appended a second time', () => {
+  const p = freshProject();
+  try {
+    fs.mkdirSync(path.dirname(globalPath(p.home)), { recursive: true });
+    fs.writeFileSync(globalPath(p.home), '{"qualityBar": 60, "mode": "auto"}\n', 'utf8');
+    const r = run(p, '--qualityBar', '85');
+    assert.equal(r.status, 0, r.stderr);
+    const raw = fs.readFileSync(globalPath(p.home), 'utf8');
+    assert.equal(countKey(raw, 'qualityBar'), 1, `the key must stay written once:\n${raw}`);
+    assert.equal(stripJsonc(raw).qualityBar, 85);
+    assert.equal(stripJsonc(raw).mode, 'auto');
+  } finally { cleanup(p); }
+});
+
+test('29l: a duplicated top-level key changes the effective (last) one, so the value JSON keeps is the value requested', () => {
+  const p = freshProject();
+  try {
+    fs.mkdirSync(path.dirname(globalPath(p.home)), { recursive: true });
+    fs.writeFileSync(globalPath(p.home), '{\n  "qualityBar": 60,\n  "mode": "auto",\n  "qualityBar": 70 // the one JSON keeps\n}\n', 'utf8');
+    const r = run(p, '--qualityBar', '90');
+    assert.equal(r.status, 0, r.stderr);
+    const raw = fs.readFileSync(globalPath(p.home), 'utf8');
+    assert.equal(stripJsonc(raw).qualityBar, 90, `the effective value must be the requested one:\n${raw}`);
+    assert.ok(raw.includes('"qualityBar": 60,'), 'the earlier copy is left as it was');
+    assert.ok(raw.includes('// the one JSON keeps'), 'the comment after the edited value survives');
+    assert.match(r.stdout, /qualityBar = 90/);
+  } finally { cleanup(p); }
+});
+
+test('29l: a nested key of the same name is left alone and the top-level property is set', () => {
+  const p = freshProject();
+  try {
+    fs.mkdirSync(path.dirname(globalPath(p.home)), { recursive: true });
+    fs.writeFileSync(globalPath(p.home), '{\n  "keywords": {\n    "qualityBar": 5\n  },\n  "mode": "auto"\n}\n', 'utf8');
+    const r = run(p, '--qualityBar', '90');
+    assert.equal(r.status, 0, r.stderr);
+    const parsed = stripJsonc(fs.readFileSync(globalPath(p.home), 'utf8'));
+    assert.equal(parsed.qualityBar, 90, 'the top-level property is set');
+    assert.equal(parsed.keywords.qualityBar, 5, 'the nested key is untouched');
+  } finally { cleanup(p); }
+});
+
+test('29l: a matching line inside a block comment is not the property: the real top-level key is edited', () => {
+  const p = freshProject();
+  try {
+    fs.mkdirSync(path.dirname(globalPath(p.home)), { recursive: true });
+    fs.writeFileSync(globalPath(p.home), '{\n  /*\n  "qualityBar": 1,\n  */\n  "qualityBar": 60\n}\n', 'utf8');
+    const r = run(p, '--qualityBar', '85');
+    assert.equal(r.status, 0, r.stderr);
+    const raw = fs.readFileSync(globalPath(p.home), 'utf8');
+    assert.equal(stripJsonc(raw).qualityBar, 85, `the effective value must be the requested one:\n${raw}`);
+    assert.ok(raw.includes('"qualityBar": 1,'), 'the commented line is left as it was');
+  } finally { cleanup(p); }
+});
+
+test('29l: a multi-line array value is replaced whole and the comma and comment after it survive', () => {
+  const p = freshProject();
+  try {
+    fs.mkdirSync(path.dirname(globalPath(p.home)), { recursive: true });
+    fs.writeFileSync(globalPath(p.home), '{\n  "sensitivePaths": [\n    "a",\n    "b"\n  ], // old list\n  "mode": "auto"\n}\n', 'utf8');
+    const r = run(p, '--sensitive', 'x,y');
+    assert.equal(r.status, 0, r.stderr);
+    const raw = fs.readFileSync(globalPath(p.home), 'utf8');
+    const parsed = stripJsonc(raw);
+    assert.deepEqual(parsed.sensitivePaths, ['x', 'y']);
+    assert.equal(parsed.mode, 'auto');
+    assert.ok(raw.includes('["x","y"], // old list'), `the comma and the comment follow the new value:\n${raw}`);
   } finally { cleanup(p); }
 });

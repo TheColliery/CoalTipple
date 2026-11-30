@@ -27,16 +27,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
-import { loadMergedConfig, globalConfigPath, projectConfigPath, projectWriteTarget, moveLegacyAside, writeConfigAtomic } from './lib/config-load.mjs';
+import { loadMergedConfig, globalConfigPath, projectConfigPath, projectWriteTarget, moveLegacyAside, writeConfigAtomic, containedProjectPath, findGitRoot } from './lib/config-load.mjs';
 import { stripJsonc } from './lib/jsonc.mjs';
-import { escapeRegExp } from './lib/regex-escape.mjs';
+import { readConfigBounded, MAX_CONFIG_BYTES } from './lib/config-bound.mjs';
+import { retireSeededLegacy } from './lib/legacy-backup.mjs';
+import { refuseIfReadOnly, isRefusal } from './lib/readonly-refusal.mjs';
+import { setKeyInText, assertEffective } from './lib/config-edit.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const factoryCfg = path.join(repo, 'platform-configs', '.coaltipple.json');
 
-// Namespace campaign (#69+#39): write-new-then-drop-old. Unlike CoalWash (no
+// Namespace campaign (#69+#39): write-new-then-retire-old. Unlike CoalWash (no
 // project-config writer at all, read-only migration), CT DOES write per-project
-// config here -- so this is the room's real move-on-write implementation. Target
+// config here -- so this is the room's real move-on-write implementation. 29mj (card BB-533): the old file
+// is RETIRED by one rename to <legacy>.bak (scripts/lib/legacy-backup.mjs), never deleted. Target
 // = the first candidate that already EXISTS among the new-shape dirs, else
 // own-dir. legacyToRemove fires WHENEVER the legacy file exists at write time --
 // not only in the legacy-only case: a shadowed legacy (new-shape AND legacy both
@@ -47,8 +51,8 @@ const factoryCfg = path.join(repo, 'platform-configs', '.coaltipple.json');
 // UMB-133: there are now TWO legacy shapes, and the target rule lives in ONE shared helper
 // (config-load.mjs projectWriteTarget, also used by install.mjs --reset). The old local copy
 // found "the" legacy as the LAST candidate by position, which a second trailing entry broke.
-// A legacy this run READ as the migration seed is removed (its contents now live in the
-// target); every other existing legacy was never opened, so it is MOVED ASIDE to
+// A legacy this run READ as the migration seed is moved to <path>.bak (its contents now live in the
+// target, and every byte it held stays with the user); every other existing legacy was never opened, so it is MOVED ASIDE to
 // <path>.superseded, never deleted -- and every path removed or moved is named on stdout
 // (UMB-133 bounce 1, MEDIUM-1: the old code deleted an unread user file in silence).
 
@@ -129,59 +133,12 @@ function parseValue(spec, raw) {
   }
 }
 
-// Rewrite a single top-level "key": value line in the JSONC text, preserving the
-// leading indentation, the trailing comma, any trailing // comment, and every
-// comment around it. Returns the new text, or null if the key line is not present
-// (caller appends instead). Validates the result parses before returning so a
-// corrupt rewrite is caught before the caller writes to disk.
-function setKeyInText(text, key, jsonValue) {
-  // Match an active (non-commented) "key": ... line. The lazy suffix group captures
-  // everything after the colon-space up to the optional trailing whitespace at EOL.
-  // We then dissect the suffix ourselves to separate value / comma / comment so that:
-  //   - the trailing comma is PRESERVED AS-IS (never synthesised) — H1 fix
-  //   - any trailing // comment is preserved verbatim — M6 fix
-  const re = new RegExp(`^(\\s*"${escapeRegExp(key)}"\\s*:\\s*)([^\\n]*?)(\\s*)$`, 'm')
-  if (!re.test(text)) return null
-  const result = text.replace(re, (_m, head, suffix, tail) => {
-    // Walk the suffix char-by-char to find the first '//' outside a quoted string.
-    let commentPart = ''
-    let rest = suffix
-    let inStr = false
-    for (let ci = 0; ci < rest.length - 1; ci++) {
-      const ch = rest[ci]
-      if (inStr) {
-        if (ch === '\\') { ci++; continue } // skip escaped char
-        if (ch === '"') inStr = false
-      } else {
-        if (ch === '"') { inStr = true; continue }
-        if (ch === '/' && rest[ci + 1] === '/') {
-          commentPart = rest.slice(ci) // "// ..." to end of suffix
-          rest = rest.slice(0, ci)     // value[,][spaces]
-          break
-        }
-      }
-    }
-    // Extract the trailing comma and any spaces between the value/comma and the comment.
-    // `rest` at this point is everything before the '//' (e.g. '"auto", ' or '"on"').
-    // Trim trailing whitespace to isolate the structural content, then separate the comma.
-    const restTrimmed = rest.trimEnd()       // e.g. '"auto",' or '"on"'
-    const trailingSpaces = rest.slice(restTrimmed.length) // spaces before comment (e.g. ' ')
-    const trailingComma = restTrimmed.endsWith(',') ? ',' : '' // H1: preserve, never synthesise
-    return `${head}${jsonValue}${trailingComma}${trailingSpaces}${commentPart}${tail}`
-  })
-  // Validate the rewrite parses before the caller writes it to disk.
-  let check = result
-  if (check.charCodeAt(0) === 0xFEFF) check = check.slice(1)
-  JSON.parse(stripJsonc(check)) // throws if the rewrite corrupted the JSON
-  return result
-}
-
 // PR24 #2 -- locate the LAST '}' that is OUTSIDE any quoted string or JSONC comment: the
 // root object's own closing brace. A naive text.lastIndexOf('}') (the previous shape) can
 // select a brace inside a trailing line/block comment or inside a string value; the
 // append-new-key path below then inserts content into that comment/string and writes
-// malformed JSONC before parseConfig ever sees it again. Single left-to-right scan, the
-// same string/comment state machine setKeyInText's own suffix walker already uses,
+// malformed JSONC before parseConfig ever sees it again. Single left-to-right scan with the
+// same string/comment states the property reader in scripts/lib/config-edit.mjs uses,
 // generalized to the whole file. Because a JSONC config is one top-level object, the
 // LAST real '}' in the byte stream IS the root's own closer regardless of how many
 // nested objects it contains -- their own closers always come earlier in the stream.
@@ -224,10 +181,26 @@ function main() {
     try { merged = loadMergedConfig(); } catch (e) {
       console.error(`Error: cannot read config cascade: ${e.message}`); process.exitCode = 1; return;
     }
-    const hasGlobal = fs.existsSync(globalPath), hasProject = fs.existsSync(projectReadPath);
+    // A config over the byte bound was read as absent by loadMergedConfig (config-bound.mjs): say so, and never name it as a source of what is shown.
+    // The notice goes to stdout, the stream the other --list notices below already use.
+    const overBound = (p) => { try { return fs.statSync(p).size > MAX_CONFIG_BYTES; } catch { return false; } };
+    // Two spellings of one file (macOS spells a temp folder /var/... and /private/var/..., a link spells it by its own name) are ONE file, so the skipped set is keyed on the
+    // real path, falling back to the string when it cannot be resolved. Run from the home folder the project path and the global path are one file.
+    const realKey = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+    const skippedKeys = new Set();
+    const skipped = [];
+    for (const p of [globalPath, projectReadPath]) {
+      if (p === null || !fs.existsSync(p) || !overBound(p)) continue;
+      if (!skippedKeys.has(realKey(p))) skipped.push(p);
+      skippedKeys.add(realKey(p));
+    }
+    const isSkipped = (p) => skippedKeys.has(realKey(p));
+    for (const p of skipped) console.log(`Skipped ${p}: larger than ${MAX_CONFIG_BYTES} bytes, read as absent.`);
+    const hasGlobal = fs.existsSync(globalPath) && !isSkipped(globalPath);
+    const hasProject = projectReadPath !== null && fs.existsSync(projectReadPath) && !isSkipped(projectReadPath);
     if (!hasGlobal && !hasProject) {
-      console.log('No .coaltipple.json yet (global or project) — showing factory defaults:');
-      try { merged = parseConfig(fs.readFileSync(factoryCfg, 'utf8')); } catch {}
+      console.log(skipped.length ? 'No usable .coaltipple.json (global or project) — showing factory defaults:' : 'No .coaltipple.json yet (global or project) — showing factory defaults:');
+      try { merged = parseConfig(readConfigBounded(factoryCfg)); } catch {}
     } else {
       const sources = [hasGlobal ? `global ${globalPath}` : null, hasProject ? `project ${projectReadPath}` : null].filter(Boolean);
       console.log(`Effective config (project > global; from ${sources.join(' + ')}):`);
@@ -263,6 +236,17 @@ function main() {
   }
   if (!edits.length) { console.error('Error: no settings given. Try --help.'); process.exitCode = 1; return; }
 
+  // E2-4 class (14a, hooks-safety.md section 10): the project's own folders arrive with a CLONED repo, so a link (junction/symlink) anywhere between the project
+  // root and the config (or a legacy file this run would read, rename or delete) could send a read or a write OUTSIDE the project. Check every project-side path
+  // BEFORE anything is read or created; a refused path stops the whole run with nothing written (a CLI fails loud: stderr + exit 1).
+  if (toProject) {
+    const refused = [writeTarget.target, writeTarget.legacyToRemove, ...writeTarget.legacyAlso].filter(Boolean).filter((q) => containedProjectPath(process.cwd(), q) === null);
+    if (refused.length) {
+      for (const q of refused) console.error(`Error: refused to touch ${q}: it, or a folder above it inside the project, is a link/junction (or cannot be resolved), so a read or write there could reach outside the project. Nothing was read or written. Replace the link with a real folder to proceed.`);
+      process.exitCode = 1; return;
+    }
+  }
+
   // Load the existing JSONC text, or seed it. Three cases: the target already
   // exists (normal edit) -> read it. The target is absent but the LEGACY file
   // holds the user's real config (move-on-write) -> seed from THAT, never from
@@ -271,21 +255,27 @@ function main() {
   // INSPECT 2026-08-08: mode:"off" came back "auto", fableConsent's
   // always-this-project record was destroyed). Neither exists (genuinely fresh
   // project) -> seed from factory, unchanged from before.
+  // 29nn (T): a project file is read with the project root, so a link swapped in after the containment check above is refused at the open (ECHANGED/ELINK) and
+  // the run stops with nothing written; the global config (and the factory template) take no root.
+  const readRoot = toProject ? findGitRoot(process.cwd()) : null;
   let text;
   let seededFrom = null; // the legacy file whose contents this run actually read into the target
+  let seedSnapshot = null; // 29mj: the text the seeding read returned, BEFORE the BOM strip below; the backup is compared with it after the move
   try {
     try {
-      text = fs.readFileSync(configPath, 'utf8');
+      text = readConfigBounded(configPath, readRoot);
       parseConfig(text); // validate it parses before we touch it
     } catch (readErr) {
       if (readErr.code !== 'ENOENT') throw readErr; // real read/parse failure -> fail loud below
       if (toProject && writeTarget.legacyToRemove) {
-        text = fs.readFileSync(writeTarget.legacyToRemove, 'utf8');
+        const seed = readConfigBounded(writeTarget.legacyToRemove, readRoot);
+        text = seed;
+        seedSnapshot = seed; // the text before the BOM strip below, so the comparison after the move compares like with like
         parseConfig(text); // same parse-before-touch guarantee as the normal path
         seededFrom = writeTarget.legacyToRemove;
         console.log(`Migrating ${writeTarget.legacyToRemove} -> ${configPath}, applying your edits.`);
       } else {
-        text = fs.readFileSync(factoryCfg, 'utf8');
+        text = readConfigBounded(factoryCfg);
         console.log(`No ${toProject ? 'project' : 'global'} config at ${configPath} — seeding from factory then applying your edits.`);
       }
     }
@@ -298,7 +288,10 @@ function main() {
   // if a key is missing (e.g. an optional key the user never had).
   for (const [key, value] of edits) {
     const json = JSON.stringify(value);
-    const replaced = setKeyInText(text, key, json);
+    let replaced;
+    try { replaced = setKeyInText(text, key, json); } catch (e) {
+      console.error(`Error: ${e.message}`); process.exitCode = 1; return;
+    }
     if (replaced !== null) { text = replaced; continue; }
     const close = findRootClose(text);
     if (close === -1) { console.error('Error: config has no closing brace.'); process.exitCode = 1; return; }
@@ -306,6 +299,9 @@ function main() {
     const lastChar = before.slice(-1);
     const needsComma = lastChar !== ',' && lastChar !== '{'; // a value precedes -> comma; empty object -> none
     text = `${before}${needsComma ? ',' : ''}\n  "${key}": ${json}\n${text.slice(close)}`;
+    try { assertEffective(text, key, json); } catch (e) { // the appended key must be the value in force, like an edited one
+      console.error(`Error: ${e.message}`); process.exitCode = 1; return;
+    }
   }
 
   // PR24 #2 -- validate the COMPLETE edited text before writing anything. setKeyInText
@@ -318,6 +314,16 @@ function main() {
     console.error(`Error: the edited config would not parse: ${e.message}`); process.exitCode = 1; return;
   }
 
+  // 29mr (T-29mj-2): a read-only config, or a read-only backup path, is refused BY NAME before anything is written: no folder, no temp file, no new home. The
+  // backup path comes first, so a refusal never follows a partial write (the new home written, then the move refused). Residual window: see readonly-refusal.mjs.
+  try {
+    if (toProject && seededFrom) refuseIfReadOnly(`${seededFrom}.bak`);
+    refuseIfReadOnly(configPath);
+  } catch (e) {
+    if (isRefusal(e)) { console.error(e.message); process.exitCode = 1; return; }
+    throw e;
+  }
+
   try {
     fs.mkdirSync(path.dirname(configPath), { recursive: true }); // global target: ensure ~/.claude exists
     writeConfigAtomic(configPath, text);
@@ -325,17 +331,20 @@ function main() {
     // only after that succeeds do we best-effort drop the legacy one -- a failed
     // delete never undoes a successful write (CoalWash's writeUpdateStamp idiom).
     if (toProject) {
+      const ceilingDir = path.dirname(findGitRoot(process.cwd())); // the folder the git probe is never allowed to walk up into
       for (const legacy of [writeTarget.legacyToRemove, ...writeTarget.legacyAlso]) {
         if (!legacy) continue;
         try {
           if (legacy === seededFrom) {
-            fs.rmSync(legacy, { force: true }); // read + carried into the target -> genuinely superseded
-            console.log(`Removed ${legacy} (its contents were migrated into ${configPath}).`);
+            // 29mj: read + carried into the target -> retired by ONE rename to <legacy>.bak; nothing is deleted, so an edit made to it in
+            // any window rides into the backup. A step that did not happen is said, and the exit code says it (false = said why).
+            const retired = retireSeededLegacy({ legacy, snapshot: seedSnapshot, configPath, ceilingDir, log: (m) => console.log(m), warn: (m) => console.warn(m) });
+            if (!retired) process.exitCode = 1;
           } else {
             const to = moveLegacyAside(legacy); // never opened -> keep it, just stop it being a config path
             console.log(`Moved ${legacy} -> ${to} (not read this run; it is no longer a config path and its contents are kept).`);
           }
-        } catch (e) { console.warn(`  [warn] could not retire legacy ${legacy}: ${e.message}`); }
+        } catch (e) { process.exitCode = 1; console.warn(`  [warn] could not retire legacy ${legacy}: ${e.message}`); }
       }
     }
     // Echo back the parsed effective config so the user sees the result.
@@ -344,7 +353,7 @@ function main() {
     for (const [key] of edits) console.log(`  ${key} = ${JSON.stringify(eff[key])}`);
     if (listAfter) console.log(JSON.stringify(loadMergedConfig(), null, 2));
   } catch (e) {
-    console.error(`Error: failed to write config: ${e.message}`); process.exitCode = 1; return;
+    console.error(isRefusal(e) ? e.message : `Error: failed to write config: ${e.message}`); process.exitCode = 1; return;
   }
 }
 

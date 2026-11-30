@@ -6,14 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { sandboxEnv, namesPath } from './test-env.mjs';
 
 const INSTALL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'install.mjs');
 // Sandbox HOME too: a throwaway home so the GLOBAL-config code path (the ~/.claude
 // global-dest check AND the shared ranking) can never read or write the real config.
-function mkHome() { return fs.mkdtempSync(path.join(os.tmpdir(), 'ct-install-home-')); }
+function mkHome() { return fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-install-home-'))); }
 const run = (cwd, home, ...a) =>
   spawnSync(process.execPath, [INSTALL, ...a],
-    { cwd, env: { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: undefined }, encoding: 'utf8', timeout: 30000 });
+    { cwd, env: sandboxEnv(home), encoding: 'utf8', timeout: 30000 });
 
 // Canonical NEW paths (everything under .claude): the project config + state live at
 // <cwd>/.claude; the SHARED model ranking lives at <home>/.claude/.coaltipple/.
@@ -42,7 +43,7 @@ function mkSandboxRepo() {
 }
 const runSandbox = (sb, home, ...a) =>
   spawnSync(process.execPath, [path.join(sb, 'scripts', 'install.mjs'), ...a],
-    { cwd: sb, env: { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: undefined }, encoding: 'utf8', timeout: 30000 });
+    { cwd: sb, env: sandboxEnv(home), encoding: 'utf8', timeout: 30000 });
 
 test('install to a PATH: copies skill, seeds project config + conductor + the shared global ranking', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-install-'));
@@ -155,6 +156,39 @@ test('ranking migration: a NEW-location ranking already present is left untouche
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+// 29gi: the old state folder is removed only when the migration left it EMPTY; anything else in it stays, byte for byte.
+const oldRankingBody = () => JSON.stringify({ schemaVer: 1, complete: true, listHash: 'x', tiers: { local: [], low: ['haiku'], mid: ['sonnet'], heavy: ['opus'], reasoning: ['fable'] }, source: 'old-format' });
+
+test('ranking migration: the OLD state folder is removed once the migration leaves it empty', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-global-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = mkHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const oldDir = path.dirname(oldGlobalRanking(home));
+  fs.mkdirSync(oldDir, { recursive: true });
+  fs.writeFileSync(oldGlobalRanking(home), oldRankingBody(), 'utf8');
+  const r = run(tmp, home, '--global', path.join(home, '.claude', 'skills'));
+  assert.equal(r.status, 0, `global install must pass:\n${r.stdout}${r.stderr}`);
+  assert.equal(JSON.parse(fs.readFileSync(globalRanking(home), 'utf8')).source, 'old-format', 'the migration ran');
+  assert.ok(!fs.existsSync(oldDir), 'the emptied OLD state folder is gone');
+});
+
+test('ranking migration: the OLD state folder stays with a file of the user\'s in it, which is untouched', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-global-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = mkHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const oldDir = path.dirname(oldGlobalRanking(home));
+  fs.mkdirSync(oldDir, { recursive: true });
+  fs.writeFileSync(oldGlobalRanking(home), oldRankingBody(), 'utf8');
+  fs.writeFileSync(path.join(oldDir, 'mine.txt'), 'not CoalTipple\'s\n', 'utf8');
+  const r = run(tmp, home, '--global', path.join(home, '.claude', 'skills'));
+  assert.equal(r.status, 0, `global install must pass:\n${r.stdout}${r.stderr}`);
+  assert.equal(JSON.parse(fs.readFileSync(globalRanking(home), 'utf8')).source, 'old-format', 'the migration ran');
+  assert.ok(!fs.existsSync(oldGlobalRanking(home)), 'the migrated old ranking file is gone');
+  assert.equal(fs.readFileSync(path.join(oldDir, 'mine.txt'), 'utf8'), 'not CoalTipple\'s\n', 'the user file remains, byte for byte');
+});
+
 test('GLOBAL config preservation: reinstall keeps a customized global config; --reset --global restores factory', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-gpreserve-'));
   const home = mkHome();
@@ -170,16 +204,22 @@ test('GLOBAL config preservation: reinstall keeps a customized global config; --
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test('reinstall is clean (no stale skill files); uninstall removes the skill', () => {
+test('a changed skill folder is kept, not wiped, by reinstall (29ah); removing the change lets reinstall and uninstall run clean', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-reinstall-'));
   const home = mkHome();
   const dest = path.join(tmp, 'skills');
   try {
     run(tmp, home, dest);
     fs.writeFileSync(path.join(dest, 'coaltipple', 'STALE.md'), 'old', 'utf8');
-    run(tmp, home, dest);
-    assert.ok(!fs.existsSync(path.join(dest, 'coaltipple', 'STALE.md')), 'reinstall wipes stale files');
+    const kept = run(tmp, home, dest);
+    assert.equal(kept.status, 1, 'the recorded folder no longer matches its record, so it is kept');
+    assert.ok(fs.existsSync(path.join(dest, 'coaltipple', 'STALE.md')), 'the extra file survives: nothing is wiped on a guess');
     assert.ok(fs.existsSync(path.join(dest, 'coaltipple', 'SKILL.md')), 'skill still present');
+    assert.ok(/\[kept\] .*coaltipple: not removed or overwritten/.test(kept.stderr), kept.stderr);
+
+    fs.rmSync(path.join(dest, 'coaltipple', 'STALE.md'));
+    const clean = run(tmp, home, dest);
+    assert.equal(clean.status, 0, clean.stderr);
 
     const un = run(tmp, home, '--uninstall', dest);
     assert.equal(un.status, 0);
@@ -244,7 +284,7 @@ test('H10: a self-target reached THROUGH a symlink/junction is refused too (the 
     try { fs.symlinkSync(sb, link, process.platform === 'win32' ? 'junction' : 'dir'); }
     catch { t.skip('dir symlink/junction not permitted here (needs the privilege on Windows)'); return; }
     const srcSkill = path.join(sb, 'skills', 'coaltipple', 'SKILL.md');
-    const env = { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: undefined };
+    const env = sandboxEnv(home);
     const linkInstall = path.join(link, 'scripts', 'install.mjs');
     const ri = spawnSync(process.execPath, [linkInstall, path.join(link, 'skills')],
       { cwd: sb, env, encoding: 'utf8', timeout: 30000 });
@@ -298,7 +338,9 @@ test('H10: a failed reinstall (unreadable source) leaves the existing install in
 // deletes it), and prints the RESOLVED path.
 // ---------------------------------------------------------------------------
 function mkResetProject(layout) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-reset-'));
+  // 29mj (T-29lv-1): the project is taken by its REAL path. install.mjs prints paths from its own cwd, which is the real spelling (macOS spells the temp
+  // folder /var/... and its real path is /private/var/...), and the legs below compare those printed paths with these.
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-reset-')));
   fs.mkdirSync(path.join(tmp, '.git')); // findGitRoot anchor
   for (const [rel, body] of Object.entries(layout)) {
     const f = path.join(tmp, ...rel.split('/'));
@@ -326,9 +368,9 @@ for (const [label, rel, canonAlso] of [
       assert.match(fs.readFileSync(canon, 'utf8'), /"concurrency":/, 'the factory template is at the CANONICAL path');
       assert.ok(!fs.existsSync(legacy), '--reset must NEVER leave the factory template at (or keep) a deprecated path');
       assert.equal(fs.readFileSync(legacy + '.superseded', 'utf8'), '{ "qualityBar": 42, "userOnly": "KEEP-ME" }', 'the legacy is moved aside byte-for-byte, never deleted');
-      assert.ok(r.stdout.includes(canon), `stdout names the canonical path actually written:\n${r.stdout}`);
+      assert.ok(namesPath(r.stdout, canon), `stdout names the canonical path actually written:\n${r.stdout}`);
       assert.doesNotMatch(r.stdout, /OVERWRITES \.claude\/\.coaltipple\.json/, 'the hard-coded legacy path is gone from the printed line');
-      assert.ok(r.stdout.includes(legacy), 'the moved-aside legacy is named too');
+      assert.ok(namesPath(r.stdout, legacy), 'the moved-aside legacy is named too');
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
   });
 }
@@ -342,7 +384,7 @@ test('UMB-133 B1 M2: --reset on a fresh project and on a canonical-only project 
       const r = run(tmp, home, '--reset');
       assert.equal(r.status, 0, r.stderr);
       assert.match(fs.readFileSync(canon, 'utf8'), /"concurrency":/);
-      assert.ok(r.stdout.includes(canon));
+      assert.ok(namesPath(r.stdout, canon));
       assert.doesNotMatch(r.stdout, /OVERWRITES \.claude\/\.coaltipple\.json/);
       const litter = fs.readdirSync(tmp, { recursive: true }).filter((n) => String(n).includes('.superseded'));
       assert.deepEqual(litter, [], 'nothing to move aside -> nothing moved');
@@ -360,4 +402,74 @@ test('UMB-133 B1 M2 (over-reach guard): a plain (non-reset) install with only LE
     assert.ok(!fs.existsSync(path.join(tmp, '.claude', 'coal', 'coaltipple.json')), 'a plain install never seeds a second config beside the one it found');
     assert.ok(!fs.existsSync(path.join(tmp, '.coaltipple.json.superseded')));
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+// 16f (CWK2-045, the chief's option (c)): CoalTipple routes only where the agent's spawn tool takes a same-vendor worker model + effort. `install.mjs all` installs only into
+// actuating targets (today that is claude alone, and `all` already skips claude), and an explicitly named non-actuating target still installs but warns on stderr.
+import * as TARGETS_LIB from './targets.mjs';
+
+const SKILLS_SUFFIX = { copilot: ['.github', 'skills'], codex: ['.agents', 'skills'], cursor: ['.cursor', 'skills'], windsurf: ['.windsurf', 'skills'], cline: ['.claude', 'skills'], amp: ['.agents', 'skills'], goose: ['.agents', 'skills'], gemini: ['.gemini', 'skills'] };
+const skillDirOf = (sb, home, key) => (key === 'claude' ? path.join(home, '.claude', 'skills', 'coaltipple') : path.join(sb, ...SKILLS_SUFFIX[key], 'coaltipple'));
+const withAllAgentHomes = (sb) => { for (const d of ['.github', '.agents', '.cursor', '.windsurf', '.claude', '.gemini']) fs.mkdirSync(path.join(sb, d), { recursive: true }); };
+const cleanSb = (...dirs) => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); };
+
+test('16f: the actuating set is defined once in targets.mjs, is exactly claude today, and names only real targets', () => {
+  assert.ok(TARGETS_LIB.ACTUATING instanceof Set, 'targets.mjs exports ACTUATING');
+  assert.deepEqual([...TARGETS_LIB.ACTUATING], ['claude'], 'widen this set only with README Compatibility evidence that the agent spawn tool takes a worker model and effort');
+  for (const k of TARGETS_LIB.ACTUATING) assert.ok(k in TARGETS_LIB.TARGETS, `${k} must be a real target`);
+});
+
+for (const key of Object.keys(TARGETS_LIB.TARGETS)) {
+  const actuating = () => TARGETS_LIB.ACTUATING instanceof Set && TARGETS_LIB.ACTUATING.has(key);
+
+  test(`16f all: ${key} is ${key === 'claude' ? 'skipped (the plugin install, the double-fire guard)' : 'skipped (not an actuating agent)'} even when its config home exists`, () => {
+    const sb = mkSandboxRepo();
+    const home = mkHome();
+    try {
+      withAllAgentHomes(sb);
+      const r = runSandbox(sb, home, 'all');
+      assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+      const reachable = actuating() && key !== 'claude' && key !== 'cline'; // 'all' never auto-detects claude or cline (ambiguous dirs), whatever the set says
+      assert.equal(fs.existsSync(skillDirOf(sb, home, key)), reachable, `${key}: installed by 'all' must equal "actuating and auto-detectable"\n${r.stdout}`);
+      assert.match(r.stdout, /claude plugin install coaltipple@coaltipple/, "the one line says why and names the Claude Code install");
+    } finally { cleanSb(sb, home); }
+  });
+
+  if (key !== 'claude') {
+    test(`16f named: install.mjs ${key} still installs, and prints one WARNING on stderr naming that routing cannot actuate there (exit code unchanged)`, () => {
+      const sb = mkSandboxRepo();
+      const home = mkHome();
+      try {
+        const r = runSandbox(sb, home, key);
+        assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+        assert.ok(fs.existsSync(skillDirOf(sb, home, key)), `${key}: a named install still copies the skill`);
+        const warnings = r.stderr.split(/\r?\n/).filter((l) => /^WARNING/.test(l));
+        assert.equal(warnings.length, 1, `exactly one WARNING line on stderr:\n${r.stderr}`);
+        assert.ok(warnings[0].includes(key), `the WARNING names ${key}: ${warnings[0]}`);
+        assert.match(warnings[0], /cannot actuate/);
+      } finally { cleanSb(sb, home); }
+    });
+  }
+}
+
+test('16f named: the actuating target claude installs with NO warning', () => {
+  const sb = mkSandboxRepo();
+  const home = mkHome();
+  try {
+    const r = runSandbox(sb, home, 'claude');
+    assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stderr, /WARNING/);
+  } finally { cleanSb(sb, home); }
+});
+
+test('16f named: --uninstall of a non-actuating target prints no WARNING (it only removes)', () => {
+  const sb = mkSandboxRepo();
+  const home = mkHome();
+  try {
+    assert.equal(runSandbox(sb, home, 'cursor').status, 0);
+    const r = runSandbox(sb, home, '--uninstall', 'cursor');
+    assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stderr, /WARNING/);
+    assert.ok(!fs.existsSync(skillDirOf(sb, home, 'cursor')), 'uninstalled');
+  } finally { cleanSb(sb, home); }
 });

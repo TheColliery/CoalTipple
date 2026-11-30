@@ -1,4 +1,5 @@
 // Single source of truth for every .coaltipple.json key.
+import { isSafeModelName, showName } from './model-name.mjs';
 // verify.mjs validates the factory config against it — a key added here is
 // automatically validated and documented. The `flags`/`help` fields keep the
 // schema CLI-ready for the `configure` command (`scripts/configure.mjs`).
@@ -40,11 +41,11 @@ export const CONFIG_SCHEMA = [
   { key: 'sensitivePaths', type: 'strArr', flags: ['--sensitive'], help: 'Comma-separated path fragments that force the High/Reasoning tier (e.g. auth, crypto, payments, migrations)' },
   { key: 'excludePaths', type: 'strArr', lower: true, flags: ['-X', '--exclude'], help: 'Comma-separated dirs skipped when grading (default: node_modules, .git, dist, vendor, build)' },
   { key: 'hotKeywords', type: 'strArr', lower: true, flags: ['--keywords'], help: 'LEGACY flat keyword list (prefer the structured `keywords` groups). Still merges as a grade-4 sensitive group. Comma-separated' },
-  { key: 'keywords', type: 'obj', noFlag: true, validate: validateKeywordGroups, help: 'Routing keyword GROUPS by task type — each { grade (1-5 floor), sensitive? (never-delegate-down), preserveVoice? (keep the user-facing deliverable), words: [...] }. Overrides/extends the factory groups (concurrency, crypto, security, coding, audit, math, knowledge, domain, creative): add/remove a word or change a grade per group' },
+  { key: 'keywords', type: 'obj', noFlag: true, validate: validateKeywordGroups, help: 'Routing keyword GROUPS by task type — each { grade (1-5 floor), sensitive? (never-delegate-down), preserveVoice? (keep the user-facing deliverable), words: [...] }. Extends the factory groups (concurrency, crypto, security, coding, audit, math, knowledge, domain, creative): words are unioned with the built-in list, and a built-in group keeps its factory grade as a floor (it can be raised, not lowered) and its sensitive/preserveVoice flags (they cannot be cleared)' },
   { key: 'disableRouting', type: 'strArr', lower: true, flags: ['-x', '--disable'], help: 'Comma-separated task domains to never route — coding, text, math, research (the domain is inferred from the task content + its matched keyword group) — or "all"' },
   { key: 'contextFiles', type: 'strArr', flags: ['-C', '--context'], help: 'Memory-anchor file(s) a fresh worker reads for project context/conventions beyond the task contract (any name). Empty = rely on platform memory (CLAUDE.md/AGENTS.md). Comma-separated paths' },
   { key: 'memoryOffer', type: 'enum', values: ['auto', 'off'], flags: ['--memory'], help: 'When no memory anchor exists, offer (lazily, once) to set one up: auto (default) or off (disabled/skipped; re-enable via /coaltipple memory)' },
-  { key: 'updateMode', type: 'enum', values: ['ask', 'auto', 'remind', 'off'], flags: ['-u', '--update-mode'], help: 'Self-update behavior at session start (ask, auto, remind, off; default: ask). Orthogonal to routing — its own off-switch' },
+  { key: 'updateMode', type: 'enum', values: ['ask', 'auto', 'remind', 'off'], flags: ['-u', '--update-mode'], help: 'Self-update behavior at session start (ask, auto, remind, off; default: ask). Runs only while routing is on (routing off silences the whole conductor, self-update included); with routing on, off is its own off-switch' },
   { key: 'updateCheckDays', type: 'int', min: 1, max: 365, flags: ['-P', '--update-days'], help: 'Days between self-update checks/reminders (range 1-365, default: 14). Short flag -P (uppercase; -p is reserved for --project)' },
   { key: 'modelTiers', type: 'obj', noFlag: true, validate: validateModelTiers, help: 'Optional user pins overriding auto-classification: { low|mid|heavy|reasoning: "model" | ["priority","chain"] }' },
   { key: 'fableConsent', type: 'bool', flags: ['-f'], help: 'Standing consent to route to the fable rung (the top rung above opus, a real-money spawn) WITHOUT asking each time: true = spawn fable whenever routing selects it; false/unset = ask once per fable escalation (once / always-this-project / no). Set per-project with --project. Default: false (ask)' },
@@ -98,12 +99,26 @@ export function validateValue(spec, v) {
 // visibly at spawn). Reject an unrecognized tier at the config boundary, same as the
 // value-shape check above.
 const VALID_MODEL_TIERS = new Set(['low', 'mid', 'heavy', 'reasoning']);
+// 29cy: a pin is text from a config file (a project config arrives with a cloned repo) that is later put on a `--model` line, so a name outside the safe
+// charset (lib/model-name.mjs) fails here, naming the tier and showing the name escaped. applyPins() drops such a name too, for a file this check never saw.
+const unsafeName = (tier, name) => `pin '${tier}' holds a model name with characters outside the allowed set (letters, digits, . _ : @ / [ ] -; first a letter or digit): ${showName(name)}`;
 function validateModelTiers(pins) {
   for (const tier of Object.keys(pins)) {
     if (!VALID_MODEL_TIERS.has(tier)) return `unknown tier '${tier}'; expected one of: ${[...VALID_MODEL_TIERS].join(', ')}`;
     const v = pins[tier];
-    if (typeof v === 'string') continue;
-    if (Array.isArray(v) && v.every((m) => typeof m === 'string')) continue;
+    // a pin that names no model validates and then does nothing (applyPins leaves the tier at its floor): reject it here
+    if (typeof v === 'string') {
+      if (!v.trim()) return `pin '${tier}' must not be blank`;
+      if (!isSafeModelName(v.trim())) return unsafeName(tier, v);
+      continue;
+    }
+    if (Array.isArray(v) && v.every((m) => typeof m === 'string')) {
+      if (v.length === 0) return `pin '${tier}' must name at least one model`;
+      if (v.some((m) => !m.trim())) return `pin '${tier}' must not hold a blank model name`;
+      const bad = v.find((m) => !isSafeModelName(m.trim()));
+      if (bad !== undefined) return unsafeName(tier, bad);
+      continue;
+    }
     return `pin '${tier}' must be a model name (string) or an array of model names`;
   }
   return null;

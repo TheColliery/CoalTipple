@@ -10,6 +10,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -517,6 +519,124 @@ test('classifyCheckIgnoreResult: a synthetic spawn error (git missing/unspawnabl
   const verdict = classifyCheckIgnoreResult({ error: new Error('spawn git ENOENT'), status: null, stdout: null, stderr: null });
   assert.equal(verdict.ok, false);
   assert.match(verdict.message, /failed to spawn: spawn git ENOENT/);
+});
+
+// r24c (CWK2-060, the EPIPE class), read status first since 29dv (CW-018): when git exits BEFORE it reads stdin (a
+// core.bare=true repo refuses at once), a spawnSync still writing `input` gets the pipe error AND the real status. That is
+// the child's answer, not a spawn failure: the verdict names the status and stderr. EPIPE (POSIX) and EOF (Windows, measured
+// 2026-10-24 with core.bare=true and an input over the pipe buffer) are the two codes, but the classifier no longer keys on
+// either: any status other than 0 or 1 is git's answer whatever error rode with it, and a 0 or 1 beside an error is partial.
+// Ported from CoalHearth 6f39694 (and CoalBoard af07b9c, CoalLedger 0fd838b); the status-first shape from CoalMine bf50898.
+const PIPE_CLOSED = (code) => Object.assign(new Error(`spawnSync git ${code}`), { code });
+const NO_WORK_TREE = 'fatal: this operation must be run in a work tree\n';
+
+test('classifyCheckIgnoreResult: r24c -- EPIPE beside status 128 names the EXIT, not a spawn failure (POSIX pipe race)', () => {
+  const v = classifyCheckIgnoreResult({ error: PIPE_CLOSED('EPIPE'), status: 128, stdout: '', stderr: NO_WORK_TREE });
+  assert.equal(v.ok, false);
+  assert.match(v.message, /exited 128 -- fatal: this operation must be run in a work tree/);
+  assert.doesNotMatch(v.message, /failed to spawn/);
+});
+
+test('classifyCheckIgnoreResult: r24c -- EOF beside status 128 names the EXIT (Windows pipe race, measured)', () => {
+  const v = classifyCheckIgnoreResult({ error: PIPE_CLOSED('EOF'), status: 128, stdout: '', stderr: NO_WORK_TREE });
+  assert.equal(v.ok, false);
+  assert.match(v.message, /exited 128 -- fatal: this operation must be run in a work tree/);
+  assert.doesNotMatch(v.message, /failed to spawn/);
+});
+
+test('classifyCheckIgnoreResult: r24c -- a pipe error with no stderr still names the status, with no dangling separator', () => {
+  const v = classifyCheckIgnoreResult({ error: PIPE_CLOSED('EPIPE'), status: 128, stdout: '', stderr: '' });
+  assert.equal(v.message, 'git check-ignore --stdin exited 128 -- cannot tell which cited roots are gitignored');
+});
+
+// (The old r24c legs for a pipe error beside status 0 and status 1 asserted "failed to spawn"; 29dv (a) and (b) below replace them with the
+// partial-answer message, so they are not repeated here.)
+test('classifyCheckIgnoreResult: r24c FAIL-CLOSED -- a pipe error beside NO status is the spawn failure', () => {
+  const v = classifyCheckIgnoreResult({ error: PIPE_CLOSED('EPIPE'), status: null, stdout: '', stderr: '' });
+  assert.equal(v.ok, false);
+  assert.match(v.message, /failed to spawn: spawnSync git EPIPE/);
+});
+
+// 29dv: these two legs asserted "failed to spawn" under the old error-first rule (CWK2-061). A status of 128 is git's own answer whatever error
+// rode with it, so a non-pipe error code and a pipe word in the message both read as the exit now; the verdict never depends on the error.
+test('classifyCheckIgnoreResult: r24c -- a NON-pipe error beside status 128 is still git\'s answer (status first; the error code does not decide)', () => {
+  const v = classifyCheckIgnoreResult({ error: PIPE_CLOSED('ENOENT'), status: 128, stdout: '', stderr: NO_WORK_TREE });
+  assert.equal(v.ok, false);
+  assert.match(v.message, /exited 128 -- fatal: this operation must be run in a work tree/);
+  assert.doesNotMatch(v.message, /failed to spawn/);
+});
+
+// CWK2-061, flipped by 29dv: one leg per pipe word, so a classifier that decides on the word in error.message or error.code is killed by name.
+for (const word of ['EPIPE', 'EOF']) {
+  test(`classifyCheckIgnoreResult: CWK2-061 -- a "${word}" word in error.message with a non-pipe error.code beside status 128 is git's answer (status first, never the error text)`, () => {
+    const v = classifyCheckIgnoreResult({ error: Object.assign(new Error(`write ${word}`), { code: 'ENOENT' }), status: 128, stdout: '', stderr: NO_WORK_TREE });
+    assert.equal(v.ok, false);
+    assert.match(v.message, /exited 128 -- fatal: this operation must be run in a work tree/);
+    assert.doesNotMatch(v.message, /failed to spawn/);
+  });
+}
+
+// 29dv (CW-018): STATUS FIRST. The status a run produced is read before its error: no status = the spawn failed; another status = git's own
+// answer, whatever error rode with it; a 0 or 1 beside an error = a PARTIAL answer; a 0 or 1 alone = clean.
+const NL = String.fromCharCode(10);
+
+test('classifyCheckIgnoreResult: 29dv (a) status 0 beside an EPIPE error is a PARTIAL answer, never "failed to spawn" and never clean', () => {
+  const v = classifyCheckIgnoreResult({ error: PIPE_CLOSED('EPIPE'), status: 0, stdout: 'a/.probe' + NL, stderr: '' });
+  assert.equal(v.ok, false);
+  assert.match(v.message, /exited 0, but its stdin write failed \(spawnSync git EPIPE\): the answer may be partial, so no path is trusted/);
+  assert.doesNotMatch(v.message, /failed to spawn/);
+});
+
+test('classifyCheckIgnoreResult: 29dv (b) status 1 beside an EOF error is a PARTIAL answer', () => {
+  const v = classifyCheckIgnoreResult({ error: PIPE_CLOSED('EOF'), status: 1, stdout: '', stderr: '' });
+  assert.equal(v.ok, false);
+  assert.match(v.message, /exited 1, but its stdin write failed \(spawnSync git EOF\): the answer may be partial/);
+  assert.doesNotMatch(v.message, /failed to spawn/);
+});
+
+test('classifyCheckIgnoreResult: 29dv (c) no status with an error is the spawn failure, naming the error message', () => {
+  for (const status of [null, undefined]) {
+    const v = classifyCheckIgnoreResult({ error: new Error('spawn git ENOENT'), status, stdout: null, stderr: null });
+    assert.equal(v.ok, false);
+    assert.equal(v.message, 'git check-ignore --stdin failed to spawn: spawn git ENOENT');
+  }
+});
+
+test('classifyCheckIgnoreResult: 29dv (d) no status with a signal is the spawn failure, naming the signal (with or without an error)', () => {
+  const v = classifyCheckIgnoreResult({ status: null, signal: 'SIGKILL', stdout: '', stderr: '' });
+  assert.equal(v.ok, false);
+  assert.equal(v.message, 'git check-ignore --stdin failed to spawn (killed by SIGKILL)');
+  const both = classifyCheckIgnoreResult({ error: new Error('timed out'), status: null, signal: 'SIGTERM', stdout: '', stderr: '' });
+  assert.equal(both.message, 'git check-ignore --stdin failed to spawn (killed by SIGTERM): timed out');
+});
+
+test('classifyCheckIgnoreResult: 29dv (e) status 128 with stderr is git\'s own answer, exactly', () => {
+  const v = classifyCheckIgnoreResult({ status: 128, stdout: '', stderr: 'fatal: x' + NL + 'more' + NL });
+  assert.equal(v.ok, false);
+  assert.equal(v.message, 'git check-ignore --stdin exited 128 -- fatal: x -- cannot tell which cited roots are gitignored');
+});
+
+test('classifyCheckIgnoreResult: 29dv (f) status 0 alone and status 1 alone are clean', () => {
+  assert.deepEqual(classifyCheckIgnoreResult({ status: 0, stdout: 'a/.probe' + NL, stderr: '' }), { ok: true, stdout: 'a/.probe' + NL });
+  assert.deepEqual(classifyCheckIgnoreResult({ status: 1, stdout: '', stderr: '' }), { ok: true, stdout: '' });
+});
+
+// r24c REAL-GIT leg: no fake pipe error. A core.bare=true repo makes git refuse before it reads stdin (exit 128);
+// an input past the 64 KB pipe buffer then makes the parent's write fail with the pipe code. Measured on this box
+// 2026-10-24: EOF beside status 128 at 65,550 bytes and at 4 MB and 16 MB, status 128 with no error at 9 bytes.
+test('r24c real path: a core.bare repo refusing check-ignore with input past the pipe buffer names the EXIT, never a spawn failure', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r24c-pipe-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = gitEnv(path.dirname(dir));
+  const g = (args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', env, timeout: SPAWN_TIMEOUT_MS });
+  assert.equal(g(['init', '-q']).status, 0, 'setup: git init');
+  assert.equal(g(['config', 'core.bare', 'true']).status, 0, 'setup: core.bare=true');
+  const input = ('a/.pointer-check-probe-' + 'x'.repeat(40) + '\n').repeat(2000);
+  const ci = spawnSync('git', ['check-ignore', '--stdin'], { cwd: dir, encoding: 'utf8', env, input, maxBuffer: 1 << 26, timeout: SPAWN_TIMEOUT_MS });
+  const v = classifyCheckIgnoreResult(ci);
+  assert.equal(v.ok, false);
+  assert.match(v.message, /exited 128 -- fatal: this operation must be run in a work tree/, `${v.message} (error ${ci.error ? ci.error.code : 'none'})`);
+  assert.doesNotMatch(v.message, /failed to spawn/);
 });
 
 test('applyCheckIgnoreProbe: an empty toProbe never spawns and never fails', () => {
