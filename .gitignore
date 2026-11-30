@@ -36,3 +36,6 @@ coverage/
 # Scratch/working files from agent sessions (drafts, throwaway probes): internal, never published.
 # Untracked-but-not-ignored, they are one broad `git add` from this repository's remote.
 scratchpad/
+
+# 30a: the eval set fixture is a project config on purpose (a .claude/coal/ folder), never machine-local state
+!skills/coaltipple/evals/files/project/.claude/
