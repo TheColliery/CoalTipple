@@ -473,3 +473,52 @@ test('16f named: --uninstall of a non-actuating target prints no WARNING (it onl
     assert.ok(!fs.existsSync(skillDirOf(sb, home, 'cursor')), 'uninstalled');
   } finally { cleanSb(sb, home); }
 });
+
+// 30a (class iv): the best-effort drop of the OLD-location ranking names the codes it keeps quiet (ENOENT: nothing there; ENOTEMPTY/EEXIST: other
+// files live in that folder and nothing inside a non-empty folder is ever deleted); every other code warns naming the path and exits 1.
+test('--reset --global: an old-location ranking that cannot be removed warns naming it and exits 1, never a silent stale copy (30a, class iv)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-oldrank-'));
+  const home = mkHome();
+  try {
+    const old = oldGlobalRanking(home);
+    fs.mkdirSync(path.join(old, 'inner'), { recursive: true }); // a DIRECTORY where the old ranking file would be: rmSync without recursive throws ERR_FS_EISDIR
+    const r = run(tmp, home, '--reset', '--global');
+    assert.equal(r.status, 1, `a failed removal must exit 1:\n${r.stdout}${r.stderr}`);
+    assert.ok(namesPath(r.stdout + r.stderr, old), `the warning must name ${old}:\n${r.stdout}${r.stderr}`);
+    assert.match(r.stdout + r.stderr, /\[warn\] .*old-location ranking/, 'the warning says what was kept');
+    assert.ok(fs.existsSync(path.join(old, 'inner')), 'nothing inside it was deleted');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('--reset --global: no old folder (ENOENT) and an old folder holding other files (ENOTEMPTY) stay silent, exit 0, the other files kept (30a, class iv)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-oldrank-quiet-'));
+  const home = mkHome();
+  try {
+    const none = run(tmp, home, '--reset', '--global');
+    assert.equal(none.status, 0, `${none.stdout}${none.stderr}`);
+    assert.doesNotMatch(none.stdout + none.stderr, /old-location ranking/);
+    const oldDir = path.dirname(oldGlobalRanking(home));
+    fs.mkdirSync(oldDir, { recursive: true });
+    fs.writeFileSync(path.join(oldDir, 'keep.txt'), 'not ours to delete', 'utf8');
+    const some = run(tmp, home, '--reset', '--global');
+    assert.equal(some.status, 0, `${some.stdout}${some.stderr}`);
+    assert.doesNotMatch(some.stdout + some.stderr, /old-location ranking/);
+    assert.equal(fs.readFileSync(path.join(oldDir, 'keep.txt'), 'utf8'), 'not ours to delete');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+// 30a (class iv): `configure --list` with no config prints the loader's defaults under "showing factory defaults"; when the factory file itself
+// cannot be read (here: over the byte bound) that is said, naming the file.
+test('configure --list with no config and an unreadable factory file says the factory file is unreadable (30a, class iv)', () => {
+  const sb = mkSandboxRepo();
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-cfglist-'));
+  const home = mkHome();
+  try {
+    const factory = path.join(sb, 'platform-configs', '.coaltipple.json');
+    fs.writeFileSync(factory, ' '.repeat(1024 * 1024 + 1), 'utf8');
+    const r = spawnSync(process.execPath, [path.join(sb, 'scripts', 'configure.mjs'), '--list'], { cwd, env: sandboxEnv(home), encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /factory file .* is unreadable/, r.stdout);
+    assert.ok(namesPath(r.stdout, factory), `the note must name ${factory}:\n${r.stdout}`);
+  } finally { for (const d of [sb, cwd, home]) fs.rmSync(d, { recursive: true, force: true }); }
+});

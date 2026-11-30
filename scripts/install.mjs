@@ -438,9 +438,14 @@ function seedGlobalConfig(force = false) {
 // folder is ever deleted (INSPECT Finding 4, 2026-08-08). The earlier rmSync with
 // recursive:false threw EISDIR on a directory, so an empty old folder was never
 // removed (29gi).
+// 30a (class iv): the codes kept quiet are named, every other one warns naming the path and sets exit 1, so a stale old-format ranking that
+// --reset promised to drop is never left behind in silence. ENOENT: nothing there (rmSync force already ignores it; kept for a race).
+// ENOTEMPTY (POSIX also allows EEXIST for the same case): another file lives in that folder, the reason rmdirSync is used and never a recursive remove.
 function dropOldRankingFileAndDir(oldRankingPath) {
-  try { fs.rmSync(oldRankingPath, { force: true }); } catch {}
-  try { fs.rmdirSync(oldGlobalStateDir()); } catch {}
+  const kept = (what, p, e) => { console.warn(`  [warn] could not remove the old-location ${what} ${p} (${e.code ?? e.message}); it stays`); process.exitCode = 1; };
+  try { fs.rmSync(oldRankingPath, { force: true }); } catch (e) { if (e.code !== 'ENOENT') kept('ranking', oldRankingPath, e); }
+  const oldDir = oldGlobalStateDir();
+  try { fs.rmdirSync(oldDir); } catch (e) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) kept('ranking folder', oldDir, e); }
 }
 
 function seedGlobalRanking(force = false) {

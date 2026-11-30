@@ -200,7 +200,8 @@ function main() {
     const hasProject = projectReadPath !== null && fs.existsSync(projectReadPath) && !isSkipped(projectReadPath);
     if (!hasGlobal && !hasProject) {
       console.log(skipped.length ? 'No usable .coaltipple.json (global or project) — showing factory defaults:' : 'No .coaltipple.json yet (global or project) — showing factory defaults:');
-      try { merged = parseConfig(readConfigBounded(factoryCfg)); } catch {}
+      // 30a (class iv): the header above promises the factory defaults; when the factory file cannot be read the loader's own defaults stand and that is said.
+      try { merged = parseConfig(readConfigBounded(factoryCfg)); } catch (e) { console.log(`Note: the factory file ${factoryCfg} is unreadable (${e.code ?? e.message}); showing the loader's own defaults instead.`); }
     } else {
       const sources = [hasGlobal ? `global ${globalPath}` : null, hasProject ? `project ${projectReadPath}` : null].filter(Boolean);
       console.log(`Effective config (project > global; from ${sources.join(' + ')}):`);
