@@ -68,6 +68,9 @@ export function evalShapeProblems(skillDir) {
     if (fs.statSync(dockerfile).size > 20000) out.push('environment/Dockerfile exceeds 20000 bytes (the runner rejects it)');
     const first = fs.readFileSync(dockerfile, 'utf8').split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
     if (!first || !/^FROM/i.test(first)) out.push('environment/Dockerfile must start with a FROM instruction (the runner rejects it)');
+    // OUR rule, not the runner's (it accepts a bare tag): every outside dependency the flock ships is pinned by digest (Scorecard PinnedDependencies,
+    // code-scanning #50 on 30a), so the base image names its index digest after the tag.
+    else if (!/^FROM\s+\S+@sha256:[0-9a-f]{64}(\s|$)/i.test(first)) out.push('environment/Dockerfile FROM must name a @sha256: digest of 64 hex characters (house pinning rule, Scorecard PinnedDependencies)');
   }
   return out;
 }
@@ -159,6 +162,10 @@ test('a missing, unreadable or malformed dataset is a named problem, never a pas
     [(r) => fs.writeFileSync(df(r), 'RUN echo no-from\n'), /must start with a FROM/],
     [(r) => fs.writeFileSync(df(r), '# only a comment\n'), /must start with a FROM/],
     [(r) => fs.writeFileSync(df(r), `FROM python:3.12-slim\n# ${'x'.repeat(20000)}\n`), /exceeds 20000 bytes/],
+    // the base image pin (30a, code-scanning #50): a bare tag, a short digest and a non-hex digest are each refused
+    [(r) => fs.writeFileSync(df(r), 'FROM python:3.12-slim\nRUN true\n'), /@sha256: digest of 64 hex/],
+    [(r) => fs.writeFileSync(df(r), `FROM python:3.12-slim@sha256:${'a'.repeat(63)}\n`), /@sha256: digest of 64 hex/],
+    [(r) => fs.writeFileSync(df(r), `FROM python:3.12-slim@sha256:${'g'.repeat(64)}\n`), /@sha256: digest of 64 hex/],
   ];
   for (const [mutate, want] of dockerfiles) {
     const problems = evalShapeProblems(copyEvals(t, mutate));
