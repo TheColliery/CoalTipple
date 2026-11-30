@@ -410,7 +410,8 @@ export function checkConfigKeys({
   }
 
   // THE CHECK -- a named token must resolve, or be declared.
-  for (const [tok, files] of [...seen].sort((a, b) => a[0].localeCompare(b[0]))) {
+  // code-unit order, never localeCompare (node/runtime.md section 9): the FAIL lines must come out the same on every machine's locale
+  for (const [tok, files] of [...seen].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
     if (known.has(tok)) continue;
     if (tableReported.has(tok)) continue;
     if (Object.hasOwn(notConfig, tok)) continue;

@@ -473,3 +473,20 @@ test('INTEGRATION: checkSchemaCompleteness -- the real SKILL.md Config heading a
   const { findings } = checkSchemaCompleteness({ schemaKeys, skillMdText, factoryText });
   assert.deepEqual(findings, []);
 });
+
+// 30a (R-036, node/runtime.md section 9): the unresolved tokens come out in CODE-UNIT order, never the locale's. The two names below sort
+// the other way round under localeCompare (it puts the lowercase b before the uppercase B at the first difference), so the order the gate prints
+// its FAIL lines in would change with the machine's locale.
+test('unresolved config-key tokens are reported in code-unit order, not locale order (30a, R-036)', () => {
+  assert.ok('fooBar'.localeCompare('foobAr') > 0, 'precondition: the locale order is the opposite of the code-unit order here');
+  const files = { 'a.md': 'the `foobAr` knob and the `fooBar` knob, neither in the schema.' };
+  const { findings } = checkConfigKeys({
+    schemaKeys: SCHEMA, mdFiles: ['a.md'], noticeSites: [], keyTables: [],
+    read: fixtureRead(files), notConfig: {}, retired: {},
+  });
+  const msgs = findLevel(findings, 'FAIL').map((f) => f.msg);
+  const iUpper = msgs.findIndex((m) => m.includes(' fooBar '));
+  const iLower = msgs.findIndex((m) => m.includes(' foobAr '));
+  assert.ok(iUpper >= 0 && iLower >= 0, `both tokens must be reported:\n${msgs.join('\n')}`);
+  assert.ok(iUpper < iLower, `fooBar (B is 66) must come before foobAr (b is 98):\n${msgs.join('\n')}`);
+});
