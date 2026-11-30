@@ -435,7 +435,7 @@ test('verify.mjs pointer check: a REAL check-ignore derivation FAILURE reddens t
   try {
     const verifyPath = path.join(tmp, 'scripts', 'verify.mjs');
     const src = fs.readFileSync(verifyPath, 'utf8');
-    const needle = "spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, encoding: 'utf8', input, env: REPO_GIT_ENV })";
+    const needle = "spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, encoding: 'utf8', input, env: REPO_GIT_ENV, timeout: GIT_TREE_TIMEOUT_MS })";
     assert.ok(src.includes(needle), 'the check-ignore spawn line moved -- update this test\'s patch target');
     // R7 CI-RED 3 -- the REPLACEMENT deliberately drops `input` (the `needle` above still pins
     // the real production line, which keeps it): git rejects the unknown flag and exits 129
@@ -443,7 +443,7 @@ test('verify.mjs pointer check: a REAL check-ignore derivation FAILURE reddens t
     // `error: EPIPE` (status null) instead of the 129 asserted below -- same class as the
     // pointer-check.test.mjs race removed in 82df6b4. Stdin is irrelevant to this branch.
     fs.writeFileSync(verifyPath, src.replace(needle,
-      "spawnSync('git', ['check-ignore', '--stdin', '--bogus-flag-xyz'], { cwd: repo, encoding: 'utf8', env: REPO_GIT_ENV })"), 'utf8');
+      "spawnSync('git', ['check-ignore', '--stdin', '--bogus-flag-xyz'], { cwd: repo, encoding: 'utf8', env: REPO_GIT_ENV, timeout: GIT_TREE_TIMEOUT_MS })"), 'utf8');
 
     const r = runVerify(tmp);
     assert.equal(r.status, 1, `a real check-ignore derivation failure must FAIL the gate, got:\n${r.stdout}${r.stderr}`);
@@ -719,4 +719,53 @@ test('verify.mjs run ALONE in an empty tree: a FAIL line and the summary, no ERR
   assert.doesNotMatch(stderr, /^\s+at /m, `a raw stack trace is the banned failure mode\n${stderr}`);
   assert.match(stdout, /^\s+FAIL /m, `at least one enumerated FAIL line\n${stdout}`);
   assert.match(stdout, /\nVERIFY: FAIL \(\d+\)/, `the run must reach its own summary line\n${stdout}`);
+});
+
+// 30a (class i): every child verify.mjs starts carries a finite clock, and a killed git is a FAIL with its cause, never git's "no".
+// (a) STATIC, every platform: read verify.mjs and refuse a spawnSync / execFileSync / spawn / execSync call whose argument list has no `timeout:`.
+const BACKSLASH = String.fromCharCode(92); // built from its code, never typed (a doubled backslash can lose one in transit)
+function callsWithoutTimeout(src) {
+  const bad = [];
+  for (const m of src.matchAll(/\b(spawnSync|execFileSync|spawn|execSync|execFile)\(/g)) {
+    let depth = 1; let i = m.index + m[0].length; let quote = null;
+    for (; i < src.length && depth > 0; i++) {
+      const ch = src[i];
+      if (quote) { if (ch === BACKSLASH) i++; else if (ch === quote) quote = null; continue; }
+      if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+      else if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+    }
+    if (!/\btimeout\s*:/.test(src.slice(m.index, i))) bad.push(`${m[1]} at line ${src.slice(0, m.index).split('\n').length}`);
+  }
+  return bad;
+}
+test('verify.mjs: every child process it starts passes a timeout (30a, class i, static leg)', () => {
+  assert.deepEqual(callsWithoutTimeout(fs.readFileSync(path.join(repo, 'scripts', 'verify.mjs'), 'utf8')), []);
+  // the detector itself: a call with no clock is found, one with a clock is not
+  assert.deepEqual(callsWithoutTimeout("spawnSync('git', ['x'], { cwd: r })"), ['spawnSync at line 1']);
+  assert.deepEqual(callsWithoutTimeout("spawnSync('git', ['x'], { cwd: r, timeout: T })"), []);
+});
+
+// (b) BEHAVIOUR, POSIX: a `git` that sleeps first on PATH. The gate must END, with a FAIL naming the git timeout, and never print the
+// pointer check's pass line. Where spawnSync cannot resolve a shim (Windows finds only .exe and .com), the skip is visible.
+test('verify.mjs: a git that never answers is a FAIL naming the timeout, never "no git" (30a, class i, behaviour leg)', (t) => {
+  if (process.platform === 'win32') { t.skip('spawnSync resolves only .exe/.com on Windows, so a sleeping shell-script git cannot stand in here; CI runs this leg on ubuntu and macOS'); return; }
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-slowgit-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexec sleep 120\n', { mode: 0o755 });
+  // the census reads this env: gitEnv() plus the one PATH key, with GIT_CONFIG_NOSYSTEM as it requires wherever the environment is read at all
+  const shimEnv = { ...gitEnv(root), PATH: bin + path.delimiter + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' };
+  const probe = spawnSync('git', ['--version'], { env: shimEnv, encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' });
+  if (!(probe.error && probe.error.code === 'ETIMEDOUT')) { t.skip('the sleeping git shim did not resolve first on PATH'); return; }
+  const tree = mkSandbox();
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true }));
+  const started = Date.now();
+  const r = spawnSync(process.execPath, [path.join(tree, 'scripts', 'verify.mjs')], { cwd: tree, encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL', env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH } }); // not a git spawn: the sleeping git is what the gate spawns
+  assert.ok(!(r.error && r.error.code === 'ETIMEDOUT'), 'the gate must end on its own clocks, not be killed by the test');
+  assert.ok(Date.now() - started < 80000, 'ended well inside the sleeping git\'s 120 s');
+  assert.match(r.stdout, /FAIL pointer check: git rev-parse timed out after \d+ ms/, r.stdout);
+  assert.doesNotMatch(r.stdout, /ok\s+every in-scope path citation resolves/, 'a hung git must not leave the pass line');
+  assert.equal(r.status, 1);
 });

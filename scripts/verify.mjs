@@ -7,11 +7,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 // NODE BUILTINS ONLY at the top level (node/runtime.md section 1): every scripts/lib/ import below is dynamic, inside the check that uses it,
 // because a static import links before the first try and a missing lib would end the gate with a stack and no FAIL line (30a, class ii).
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Every git child this gate starts has a finite clock (30a, class i; testing.md: a deadline must exist, its number is the caller's own).
+// Both are far past a live run on a busy box (a one-path git call answers in milliseconds, a whole-tree listing in well under a second) and
+// inside the commit hook's whole-run deadline: a git that does not answer inside them is a FAIL naming the clock, never "no git".
+const GIT_QUICK_TIMEOUT_MS = 10000; // rev-parse, ls-files --error-unmatch (one path)
+const GIT_TREE_TIMEOUT_MS = 30000; // ls-files -z, check-ignore --stdin (the whole tree, or every cited root at once)
+// Why a git child did not answer, or null when it did (any exit status is git's own answer). ENOENT is "no git at all", told apart by the caller.
+const gitSpawnCause = (r, ms) => (r.error?.code === 'ETIMEDOUT' ? `timed out after ${ms} ms`
+  : r.error ? `could not run (${r.error.code ?? r.error.message})`
+  : r.signal ? `was killed by ${r.signal}` : null);
 // Leading-BOM strip for the plugin.json description check below, built from a char
 // code rather than a hand-typed escape sequence (board #64 exemplar, CoalMine
 // 13daf36: typing the literal BOM escape directly in a tool call silently became
@@ -442,9 +451,13 @@ try {
   // genuinely untracked-but-not-gitignored stray file while running with no `.git` present --
   // narrower than normal operation, never wider. Moved ahead of PC_OUR_ROOTS/PC_IGNORED_ROOTS
   // (CWK-077 round 2) -- both derivations below now need it.
+  // 30a (class i): ONLY "no git at all" (ENOENT) and git's own "not a work tree" answer (an exit status) take the no-git degrade above. A git that
+  // timed out, was killed or could not be run answered nothing: that is a FAIL naming the cause (the degrade continues so the rest still runs).
   let pcHasGit = true;
-  try { execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: repo, stdio: 'pipe', env: REPO_GIT_ENV }); }
-  catch { pcHasGit = false; }
+  const pcRev = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: repo, stdio: 'pipe', env: REPO_GIT_ENV, timeout: GIT_QUICK_TIMEOUT_MS });
+  if (pcRev.error?.code === 'ENOENT') pcHasGit = false;
+  else if (gitSpawnCause(pcRev, GIT_QUICK_TIMEOUT_MS)) { fail(`pointer check: git rev-parse ${gitSpawnCause(pcRev, GIT_QUICK_TIMEOUT_MS)} -- cannot tell a tracked path from an untracked one`); pcHasGit = false; }
+  else if (pcRev.status !== 0) pcHasGit = false;
 
   // SCOPE -- WHICH surfaces walk, and the narrowing reason for the kind this room's plan
   // does not carry, both live in `DEFAULT_SURFACE_PLAN` itself (pointer-check.mjs), per its own
@@ -470,7 +483,13 @@ try {
     if (!pcHasGit) return PC_OUR_ROOTS_FALLBACK;
     try {
       // -z: NUL-separated and never quoted (without it git prints a path holding a non-ASCII byte as a quoted octal string, core.quotePath, and the root derived as that spelling)
-      const listing = execFileSync('git', ['ls-files', '-z'], { cwd: repo, stdio: 'pipe', env: REPO_GIT_ENV }).toString('utf8');
+      const ls = spawnSync('git', ['ls-files', '-z'], { cwd: repo, stdio: 'pipe', env: REPO_GIT_ENV, timeout: GIT_TREE_TIMEOUT_MS });
+      // 30a (class i): a listing that did not come back is a FAIL naming why, then the fallback literal as before (ENOENT is the only quiet one)
+      if (ls.error?.code !== 'ENOENT' && (gitSpawnCause(ls, GIT_TREE_TIMEOUT_MS) || ls.status !== 0)) {
+        fail(`pointer check: git ls-files ${gitSpawnCause(ls, GIT_TREE_TIMEOUT_MS) ?? `exited ${ls.status}`} -- the tracked top-level roots could not be derived, the no-git literal is used`);
+      }
+      if (ls.error || ls.status !== 0) return PC_OUR_ROOTS_FALLBACK;
+      const listing = ls.stdout.toString('utf8');
       const roots = new Set();
       for (const line of listing.split(String.fromCharCode(0))) {
         if (!line) continue;
@@ -566,7 +585,7 @@ try {
       PROBE_SUFFIX: PC_PROBE_SUFFIX,
       ignoredRoots: PC_IGNORED_ROOTS,
       fail,
-      runCheckIgnore: (input) => spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, encoding: 'utf8', input, env: REPO_GIT_ENV }),
+      runCheckIgnore: (input) => spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, encoding: 'utf8', input, env: REPO_GIT_ENV, timeout: GIT_TREE_TIMEOUT_MS }),
     });
   }
   const pcIgnoreProbeFailed = fails > pcFailsBeforeIgnoreProbe;
@@ -580,14 +599,19 @@ try {
       }
     }
   }
+  // 30a (class i): git's exit status is its answer ("not tracked"); a child that timed out or was killed answered NOTHING, and reading that as
+  // "untracked"/"missing" would put the wrong cause on every citation (and pass a stale PENDING entry). It is ONE FAIL naming the cause, after
+  // which the later citations are answered from the disk only without spawning a git that already failed.
+  let pcGitDown = false;
   function pcResolve(rel) {
     if (!pcHasGit) return fs.existsSync(path.join(repo, rel)) ? 'tracked' : 'missing';
-    try {
-      execFileSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: repo, stdio: 'pipe', env: REPO_GIT_ENV });
-      return 'tracked';
-    } catch {
-      return fs.existsSync(path.join(repo, rel)) ? 'untracked' : 'missing';
+    if (!pcGitDown) {
+      const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: repo, stdio: 'pipe', env: REPO_GIT_ENV, timeout: GIT_QUICK_TIMEOUT_MS });
+      if (r.status === 0) return 'tracked';
+      const cause = gitSpawnCause(r, GIT_QUICK_TIMEOUT_MS);
+      if (cause) { pcGitDown = true; fail(`pointer check: git ls-files --error-unmatch ${cause} on ${show(rel)} -- tracked-ness unanswered, later citations are read from the disk only`); }
     }
+    return fs.existsSync(path.join(repo, rel)) ? 'untracked' : 'missing';
   }
   const pcFindings = pc.checkPointers({
     surfaces: pcSurfaces,
