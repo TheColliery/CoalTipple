@@ -20,6 +20,7 @@ import { TARGETS, ACTUATING, detectPresentAgents } from './lib/targets.mjs';
 import { loadInstallRecord, saveInstallRecord, folderHashes, sameHashes } from './lib/install-record.mjs';
 import { takeLock, holdsLock, releaseLock, lockPathFor } from './lib/install-lock.mjs';
 import { readConfigBounded } from './lib/config-bound.mjs';
+import { physicalForCreate } from './lib/physical-path.mjs';
 import { buildFloorRanking, writeRankingAtomic, loadRanking } from './lib/classify.mjs';
 import { globalConfigPath, projectConfigPath, projectWriteTarget, moveLegacyAside, writeConfigAtomic, containedProjectPath, globalStateDir, oldGlobalStateDir, projectStateDir, findGitRoot } from './lib/config-load.mjs';
 
@@ -47,27 +48,6 @@ function cpDir(src, dest) {
 function within(p, base) {
   const rel = path.relative(base, p);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
-// PHYSICAL form of a path that may not exist yet (install has not created <dest>/coaltipple):
-// realpath the deepest EXISTING ancestor, then reattach the missing tail. path.resolve
-// collapses any `..` lexically first; the existing part resolves through every symlink — so a
-// symlinked tmpdir/home/repo (and a `..`-carrying derivation) surfaces at its REAL location for
-// the containment compare. null = nothing on the path resolves -> caller fails closed (refuse).
-// Series idiom (CoalWash class-b.mjs physicalForCreate).
-function physicalForCreate(p) {
-  let cur = path.resolve(p);
-  const tail = []; // ponytail: local, never escapes
-  for (;;) {
-    try {
-      const phys = fs.realpathSync(cur);
-      return tail.length ? path.join(phys, ...tail.reverse()) : phys;
-    } catch { /* not created yet — walk up to the deepest existing ancestor */ }
-    const parent = path.dirname(cur);
-    if (parent === cur) return null;
-    tail.push(path.basename(cur));
-    cur = parent;
-  }
 }
 
 // ─── Skill folder ownership (29ah) ───────────────────────────────────────────

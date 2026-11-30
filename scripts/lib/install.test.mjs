@@ -522,3 +522,23 @@ test('configure --list with no config and an unreadable factory file says the fa
     assert.ok(namesPath(r.stdout, factory), `the note must name ${factory}:\n${r.stdout}`);
   } finally { for (const d of [sb, cwd, home]) fs.rmSync(d, { recursive: true, force: true }); }
 });
+
+// 30a (R-034): the source-wipe guard compares physical paths; a plain realpath keeps a Windows 8.3 alias as typed, so a target spelled by the alias of
+// the source tree read as "a different folder" and the guard passed. Windows only (8.3 names are a volume property): probed, a visible skip where the
+// volume made no alias.
+test('H10 (R-034): a self-target spelled by the 8.3 alias of the source tree is refused, the source untouched (30a)', (t) => {
+  if (process.platform !== 'win32') { t.skip('8.3 short names are a Windows volume property'); return; }
+  const sb = mkSandboxRepo();
+  const home = mkHome();
+  t.after(() => { fs.rmSync(sb, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  const long = fs.realpathSync.native(sb);
+  const ps = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', '(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:CT_LONG).ShortPath'],
+    { env: { ...process.env, CT_LONG: long }, encoding: 'utf8', timeout: 30000 });
+  const short = (ps.stdout || '').trim();
+  if (!short || short.toLowerCase() === long.toLowerCase()) { t.skip(`this volume made no 8.3 alias for ${long}`); return; }
+  const srcSkill = path.join(sb, 'skills', 'coaltipple');
+  const ri = runSandbox(sb, home, path.join(short, 'skills'));
+  assert.notEqual(ri.status, 0, `install must REFUSE a target spelled by the 8.3 alias (${short}) of the source tree:\n${ri.stdout}${ri.stderr}`);
+  assert.match(ri.stderr, /overlaps the source skill dir/, ri.stderr);
+  assert.equal(fs.readFileSync(path.join(srcSkill, 'SKILL.md'), 'utf8'), '# sandbox source skill\n', 'the source skill is untouched');
+});
