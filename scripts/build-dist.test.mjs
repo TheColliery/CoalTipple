@@ -111,10 +111,12 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 function tryDirLink(target, linkPath) {
   try { fs.symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir'); return null; } catch (e) { return e.code || e.message; }
 }
-function copyDistItems(toRoot) {
+// A scratch dist copy leaves the repository-only paths out (30a: what buildDist emits); { skip: false } is a scratch SOURCE tree that holds them.
+function copyDistItems(toRoot, { skip = true } = {}) {
+  const out = (from) => skip && (dist.DIST_SKIP ?? []).some((s) => { const r = path.relative(repoRoot, from); return r === s || r.startsWith(s + path.sep); });
   for (const item of DIST_ITEMS) {
     fs.mkdirSync(path.dirname(path.join(toRoot, item)), { recursive: true });
-    fs.cpSync(path.join(repoRoot, item), path.join(toRoot, item), { recursive: true });
+    fs.cpSync(path.join(repoRoot, item), path.join(toRoot, item), { recursive: true, filter: (from) => !out(from) });
   }
 }
 
@@ -152,5 +154,56 @@ test('checkDist given a separate source root still finds a clean copy in sync an
     assert.deepEqual(checkDist(dst, src), []);
     fs.appendFileSync(path.join(dst, 'hooks', 'coaltipple-conductor.js'), '\n// drift');
     assert.deepEqual(checkDist(dst, src), ['stale in plugin/: ' + path.join('hooks', 'coaltipple-conductor.js')]);
+  });
+});
+
+// UMB4-126 (30a): a named repository-only path under a DIST_ITEM is neither copied nor reported missing, and one planted
+// inside plugin/ is reported. Needs DIST_SKIP from build-dist.mjs; the real source holds the eval set, so the legs are not vacuous.
+import * as dist from './build-dist.mjs';
+const SKIP = dist.DIST_SKIP ?? [];
+const SKIPPED_FILE = path.join('skills', 'coaltipple', 'evals', 'evals.json');
+
+test('the skip list names exactly the eval set, as a repository path that really exists (30a)', () => {
+  assert.deepEqual(SKIP, [path.join('skills', 'coaltipple', 'evals')]);
+  assert.ok(fs.existsSync(path.join(repoRoot, SKIPPED_FILE)), 'the source must hold the skipped path or the legs below prove nothing');
+});
+
+test('buildDist does not copy a skipped path and checkDist then finds the dist in sync (30a)', () => {
+  withTempDist((tmp) => {
+    buildDist(tmp);
+    assert.ok(!fs.existsSync(path.join(tmp, 'skills', 'coaltipple', 'evals')), 'the eval set must not reach the dist');
+    assert.ok(fs.existsSync(path.join(tmp, 'skills', 'coaltipple', 'SKILL.md')), 'the rest of the skill still ships');
+    assert.deepEqual(checkDist(tmp), []);
+  });
+});
+
+test('checkDist does not report a skipped source file as missing from the dist (30a)', () => {
+  withTempDist((tmp) => {
+    const src = path.join(tmp, 'src');
+    const dst = path.join(tmp, 'dst');
+    copyDistItems(src, { skip: false });
+    copyDistItems(dst);
+    assert.ok(fs.existsSync(path.join(src, SKIPPED_FILE)), 'the scratch source holds the skipped file');
+    assert.ok(!fs.existsSync(path.join(dst, SKIPPED_FILE)), 'the scratch dist does not');
+    assert.deepEqual(checkDist(dst, src), []);
+  });
+});
+
+test('checkDist reports a skipped path planted INSIDE plugin/, and nothing else about it (30a)', () => {
+  withTempDist((tmp) => {
+    buildDist(tmp);
+    fs.mkdirSync(path.join(tmp, 'skills', 'coaltipple', 'evals'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, SKIPPED_FILE), '{}');
+    const out = checkDist(tmp);
+    assert.deepEqual(out, ['repository-only path in plugin/: ' + path.join('skills', 'coaltipple', 'evals')]);
+  });
+});
+
+test('a path that only shares a prefix with a skipped path is not skipped (30a)', () => {
+  withTempDist((tmp) => {
+    buildDist(tmp);
+    fs.mkdirSync(path.join(tmp, 'skills', 'coaltipple', 'evals-extra'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'skills', 'coaltipple', 'evals-extra', 'x.md'), 'x');
+    assert.deepEqual(checkDist(tmp), ['orphan in plugin/ (no source): ' + path.join('skills', 'coaltipple', 'evals-extra', 'x.md')]);
   });
 });

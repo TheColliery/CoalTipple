@@ -28,6 +28,11 @@ export const DIST_ITEMS = [
   'commands',
 ];
 
+// Exact repository-relative paths under a DIST_ITEM that stay out of plugin/ (never a glob, so a shipped file cannot be hidden by
+// one). The eval set is repository-only: SkillEvaluator reads the checkout, not the plugin cache (BB-642, UMB4-126).
+export const DIST_SKIP = [path.join('skills', 'coaltipple', 'evals')];
+const isSkipped = (rel) => DIST_SKIP.some((s) => rel === s || rel.startsWith(s + path.sep));
+
 // TEXT_EXTS grounded in what actually ships: every extension found under
 // DIST_ITEMS today (skills/*.md, hooks/*.js — CJS per node/runtime.md §3,
 // commands/*.md, .claude-plugin/plugin.json). No .mjs/.cjs ships under
@@ -63,7 +68,7 @@ export function buildDist(distRoot = dist) {
     const src = path.join(repo, rel);
     const dst = path.join(distRoot, rel);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.cpSync(src, dst, { recursive: true }); // recursive always (a flat copy EISDIRs a dir)
+    fs.cpSync(src, dst, { recursive: true, filter: (from) => !isSkipped(path.relative(repo, from)) }); // recursive always (a flat copy EISDIRs a dir)
   }
 }
 
@@ -79,6 +84,10 @@ export function checkDist(distRoot = dist, srcRoot = repo) {
     const abs = path.join(root, rel);
     let st;
     try { st = fs.lstatSync(abs); } catch { return []; } // absent
+    if (isSkipped(rel)) { // repository-only: never expected in plugin/, never compared; present in plugin/ it is a finding
+      if (side === 'plugin/') out.push(`repository-only path in plugin/: ${rel}`);
+      return [];
+    }
     if (st.isSymbolicLink()) { out.push(`link in ${side}: ${rel}`); return []; }
     if (st.isDirectory()) return fs.readdirSync(abs).flatMap((n) => filesUnder(root, path.join(rel, n), side));
     return [rel];
