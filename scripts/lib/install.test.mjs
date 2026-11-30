@@ -35,7 +35,9 @@ const globalCfg = (home) => path.join(home, '.claude', '.coaltipple.json');
 // installer whose source is the sandbox's own skills/coaltipple.
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 function mkSandboxRepo() {
-  const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-sbrepo-'));
+  // The root is taken through realpath.native: the spawned installer and configure print the REAL path (macOS: /private/var/..., not the /var/... that
+  // os.tmpdir() hands out), so a test comparing a printed path with one built from this root must start from the same spelling (30a, CI red on macOS).
+  const sb = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-sbrepo-'));
   for (const d of ['scripts', 'platform-configs', 'hooks']) fs.cpSync(path.join(REPO, d), path.join(sb, d), { recursive: true });
   fs.mkdirSync(path.join(sb, 'skills', 'coaltipple'), { recursive: true });
   fs.writeFileSync(path.join(sb, 'skills', 'coaltipple', 'SKILL.md'), '# sandbox source skill\n', 'utf8');
