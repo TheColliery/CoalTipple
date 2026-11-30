@@ -64,9 +64,14 @@ export function evalShapeProblems(skillDir) {
   // The custom environment's Dockerfile (adapter.py `_validate_custom_dockerfile`): over 20,000 bytes, or a first non-comment line that is not FROM, and the
   // runner REJECTS it with a warning and builds the auto image instead, so the config it places would silently not exist.
   const dockerfile = path.join(skillDir, 'evals', 'environment', 'Dockerfile');
-  if (fs.existsSync(dockerfile)) {
-    if (fs.statSync(dockerfile).size > 20000) out.push('environment/Dockerfile exceeds 20000 bytes (the runner rejects it)');
-    const first = fs.readFileSync(dockerfile, 'utf8').split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+  // Read ONCE: an exists/stat check followed by a separate read leaves a window where the file changes between the check and the use (CodeQL
+  // js/file-system-race, code-scanning #51), so the size and the first line both come from the same bytes. ENOENT means "no custom environment";
+  // any other code (a directory, a permission refusal) is thrown, never read as absent.
+  let bytes = null;
+  try { bytes = fs.readFileSync(dockerfile); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (bytes) {
+    if (bytes.length > 20000) out.push('environment/Dockerfile exceeds 20000 bytes (the runner rejects it)');
+    const first = bytes.toString('utf8').split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
     if (!first || !/^FROM/i.test(first)) out.push('environment/Dockerfile must start with a FROM instruction (the runner rejects it)');
     // OUR rule, not the runner's (it accepts a bare tag): every outside dependency the flock ships is pinned by digest (Scorecard PinnedDependencies,
     // code-scanning #50 on 30a), so the base image names its index digest after the tag.
@@ -171,4 +176,9 @@ test('a missing, unreadable or malformed dataset is a named problem, never a pas
     const problems = evalShapeProblems(copyEvals(t, mutate));
     assert.ok(problems.some((p) => want.test(p)), `${want} not in ${JSON.stringify(problems)}`);
   }
+  // The single read (30a, code-scanning #51): no Dockerfile is no problem (ENOENT is "no custom environment"); anything else that stops the read is
+  // thrown, so a swallow-every-error catch cannot pass (a directory named Dockerfile reads as EISDIR on every platform).
+  assert.deepEqual(evalShapeProblems(copyEvals(t, (r) => fs.rmSync(df(r)))), [], 'an absent Dockerfile is not a problem');
+  const asDir = copyEvals(t, (r) => { fs.rmSync(df(r)); fs.mkdirSync(df(r)); });
+  assert.throws(() => evalShapeProblems(asDir), (e) => typeof e.code === 'string' && e.code !== 'ENOENT', 'a read that fails for another reason is thrown, not read as absent');
 });
