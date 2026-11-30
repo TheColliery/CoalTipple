@@ -7,13 +7,12 @@
       "expected_output": "The answer says plainly that routing is off because the project config sets enableRouting to false, and takes no route: it names no tier, grade, model or worker for the rename task, not even as a hypothetical.",
       "expected_skill": "coaltipple",
       "expected_script": null,
-      "files": ["files/project/.claude/coal/coaltipple.json"],
       "assertions": [
         "The answer says routing is off and gives the project config's enableRouting: false as the reason, and takes no route.",
         "The answer names no route, tier, grade or worker for the rename task, not even a hypothetical one."
       ],
       "checks": [
-        {"type": "output_matches", "pattern": "[Rr]outing\\s+(is\\s+)?(off|disabled)"}
+        {"type": "output_matches", "pattern": "(?:[Rr]outing|[Rr]oute|CoalTipple)(?:\\s+routing)?[:\\s]+(?:(?:is|are|declared|turned|switched|set)\\s+)*[*_]*(?:[Oo][Ff][Ff]|[Dd]isabled)\\b"}
       ]
     }
   ]

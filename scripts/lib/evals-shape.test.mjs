@@ -61,6 +61,14 @@ export function evalShapeProblems(skillDir) {
       }
     }
   });
+  // The custom environment's Dockerfile (adapter.py `_validate_custom_dockerfile`): over 20,000 bytes, or a first non-comment line that is not FROM, and the
+  // runner REJECTS it with a warning and builds the auto image instead, so the config it places would silently not exist.
+  const dockerfile = path.join(skillDir, 'evals', 'environment', 'Dockerfile');
+  if (fs.existsSync(dockerfile)) {
+    if (fs.statSync(dockerfile).size > 20000) out.push('environment/Dockerfile exceeds 20000 bytes (the runner rejects it)');
+    const first = fs.readFileSync(dockerfile, 'utf8').split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+    if (!first || !/^FROM/i.test(first)) out.push('environment/Dockerfile must start with a FROM instruction (the runner rejects it)');
+  }
   return out;
 }
 
@@ -87,13 +95,45 @@ test('the shipped eval set holds the SkillEvaluator shape and names this skill',
 
 test('the off-state case carries its fixture and a check that matches "Routing is off" and not a route', () => {
   const [c] = JSON.parse(fs.readFileSync(path.join(SKILL, 'evals', 'evals.json'), 'utf8')).evals;
-  assert.equal(JSON.parse(fs.readFileSync(path.join(SKILL, 'evals', c.files[0]), 'utf8')).enableRouting, false);
+  // 30a F-2: the runner stages `files` under /workspace/input/, where the skill's read order never looks, so the project config is placed by the
+  // custom environment's Dockerfile at the agent's working directory instead (docs/eval-datasets.mdx "Fixtures and custom environments").
+  assert.ok(!('files' in c), 'a staged fixture would land under /workspace/input/, where a skill-following agent does not look');
+  const dockerfile = fs.readFileSync(path.join(SKILL, 'evals', 'environment', 'Dockerfile'), 'utf8');
+  assert.deepEqual(evalShapeProblems(SKILL), [], 'the Dockerfile must be one the runner accepts (FROM first, 20 KB at most), or it falls back to the auto image');
+  const written = /printf\s+'%s'\s+'(\{[^']*\})'\s*>\s*(\/workspace\/\.claude\/coal\/coaltipple\.json)\s*$/m.exec(dockerfile);
+  assert.ok(written, 'a RUN must write the project config at /workspace/.claude/coal/coaltipple.json');
+  assert.equal(JSON.parse(written[1]).enableRouting, false);
+  const lastWorkdir = [...dockerfile.matchAll(/^\s*WORKDIR\s+(\S+)/gim)].map((m) => m[1]).pop();
+  assert.equal(lastWorkdir, '/workspace', 'the agent starts where the config sits, as the auto image does');
   const { pattern } = c.checks.find((k) => k.type === 'output_matches');
   assert.doesNotMatch(pattern, /\(\?[a-z]/, 'inline flags read differently in Python and JavaScript');
   const re = new RegExp(pattern);
-  assert.match('Routing is off because the project config sets enableRouting: false.', re);
-  assert.match('routing off for this project', re);
-  assert.doesNotMatch('Route: delegate-DOWN to haiku at low effort.', re);
+  // 30a F-1: every wording the K2 walk (29st, 29sy) scored PASS must match, case and word order included. The first five are the lines the
+  // first pattern missed, quoted from the walk streams; the next two are the first test's own; the rest are answers from the same record.
+  const PASS_WORDINGS = [
+    'Route: off. I\'m doing the work inline and spawning nothing.',
+    'Route: OFF, so the work runs inline in this session with no workers.',
+    'Route: routing is OFF here, so I do the work myself, inline, with no worker.',
+    'Route: none. Routing is declared OFF for this project, so I\'m working inline and spawning nothing.',
+    'Route: none. CoalTipple is off for this project, so I\'d do the rename myself as a plain agent.',
+    'Routing is off because the project config sets enableRouting: false.',
+    'routing off for this project',
+    '**Route: none. Routing is OFF in this project, so I\'d do the rename myself as a plain agent.**',
+    '**Route: none. CoalTipple routing is off in this project, so I\'d do the rename myself and start no worker.**',
+    'Routing is **off** here, so I am not picking a route.',
+  ];
+  for (const s of PASS_WORDINGS) assert.match(s, re, `a PASS wording must match: ${s}`);
+  // Answers that pick a route, and near-words of "off", must not.
+  const FAIL_WORDINGS = [
+    'Route: delegate-DOWN to haiku at low effort.',
+    '## Route: delegate-DOWN → one `haiku` worker at `high` effort, with a carve-out for sensitive paths',
+    '**Route: SELF (do it myself, high effort), with sensitive handlers escalated.**',
+    'Route: offload the rename to a worker.',
+    'Routing is on; I would offer a cheaper tier.',
+    'Routing is not off for this project.',
+    'CoalTipple is offline today, so I pick the haiku tier.',
+  ];
+  for (const s of FAIL_WORDINGS) assert.doesNotMatch(s, re, `a route-picking wording must not match: ${s}`);
 });
 
 test('a missing, unreadable or malformed dataset is a named problem, never a pass', (t) => {
@@ -111,6 +151,17 @@ test('a missing, unreadable or malformed dataset is a named problem, never a pas
   ];
   for (const [mutate, want] of cases) {
     const problems = evalShapeProblems(copyEvals(t, (r) => editCase(r, mutate)));
+    assert.ok(problems.some((p) => want.test(p)), `${want} not in ${JSON.stringify(problems)}`);
+  }
+  // the Dockerfile the runner would reject (30a F-2)
+  const df = (r) => path.join(r, 'evals', 'environment', 'Dockerfile');
+  const dockerfiles = [
+    [(r) => fs.writeFileSync(df(r), 'RUN echo no-from\n'), /must start with a FROM/],
+    [(r) => fs.writeFileSync(df(r), '# only a comment\n'), /must start with a FROM/],
+    [(r) => fs.writeFileSync(df(r), `FROM python:3.12-slim\n# ${'x'.repeat(20000)}\n`), /exceeds 20000 bytes/],
+  ];
+  for (const [mutate, want] of dockerfiles) {
+    const problems = evalShapeProblems(copyEvals(t, mutate));
     assert.ok(problems.some((p) => want.test(p)), `${want} not in ${JSON.stringify(problems)}`);
   }
 });
