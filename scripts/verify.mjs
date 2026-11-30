@@ -8,17 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
-import { stripJsonc } from './lib/jsonc.mjs';
-import { gitEnv } from './lib/git-env.mjs';
+// NODE BUILTINS ONLY at the top level (node/runtime.md section 1): every scripts/lib/ import below is dynamic, inside the check that uses it,
+// because a static import links before the first try and a missing lib would end the gate with a stack and no FAIL line (30a, class ii).
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// CWK-133/C-4 -- every git spawn this gate makes carries gitEnv(), never the ambient
-// process.env: this gate is wired into a git pre-commit/pre-push hook, so an inherited
-// GIT_DIR/GIT_WORK_TREE (the shape a LINKED WORKTREE's own hook exports) would otherwise
-// silently redirect these spawns onto whatever repo GIT_DIR points at instead of `repo`.
-// Computed once and reused at every call site (never a fresh env object per spawn).
-const REPO_GIT_ENV = gitEnv(path.dirname(repo));
 // Leading-BOM strip for the plugin.json description check below, built from a char
 // code rather than a hand-typed escape sequence (board #64 exemplar, CoalMine
 // 13daf36: typing the literal BOM escape directly in a tool call silently became
@@ -156,6 +149,8 @@ for (const [label, p, isSkill] of descTargets) {
 
 console.log('config (factory vs schema):');
 try {
+  const { CONFIG_SCHEMA, validateValue } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'config-schema.mjs')).href);
+  const { stripJsonc } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'jsonc.mjs')).href);
   const { readConfigBounded } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'config-bound.mjs')).href); // over MAX_CONFIG_BYTES is a named failure below, never read whole
   let c = readConfigBounded(path.join(repo, 'platform-configs', '.coaltipple.json'));
   if (c.charCodeAt(0) === 0xFEFF) c = c.slice(1);
@@ -353,6 +348,7 @@ try {
 console.log('config keys:');
 try {
   const ck = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'config-keys.mjs')).href);
+  const { CONFIG_SCHEMA } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'config-schema.mjs')).href);
   const { findings, coverage } = ck.checkConfigKeys({
     schemaKeys: CONFIG_SCHEMA.map((e) => e.key),
     mdFiles: [
@@ -394,6 +390,13 @@ try {
 
 console.log('pointer check (ship-text path citations resolve in this repo -- scripts/lib/pointer-check.mjs owns the detection rule, the funnel measurement, the three CoalTipple-specific fixes, and the four named blind spots; PATH only, section/symbol not checked -- CoalMine\'s + CoalBoard\'s own measurement is why that half stays unbuilt):');
 try {
+  // CWK-133/C-4 -- every git spawn this gate makes carries gitEnv(), never the ambient process.env: this gate is wired into a git
+  // pre-commit/pre-push hook, so an inherited GIT_DIR/GIT_WORK_TREE (the shape a LINKED WORKTREE's own hook exports) would
+  // otherwise redirect these spawns onto whatever repo GIT_DIR points at instead of `repo`. Computed once, here, and reused at every
+  // call site below (never a fresh env object per spawn). Dynamic, inside the check that uses it (30a, class ii): a missing helper
+  // is one FAIL line, never a link-time crash; the literal specifier lets the git-spawn census read where gitEnv comes from.
+  const { gitEnv } = await import('./lib/git-env.mjs');
+  const REPO_GIT_ENV = gitEnv(path.dirname(repo));
   const pc = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'pointer-check.mjs')).href);
   // CWK-077: the agent-home holdout is DERIVED from config-load.mjs's own AGENT_DIR_ORDER,
   // never a hand-copied second list -- that hand-copy is the exact drift this ticket exists

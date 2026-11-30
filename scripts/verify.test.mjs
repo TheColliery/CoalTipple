@@ -701,3 +701,22 @@ test('baseline sweep: a LINK named with the prefix is not followed and its targe
   assert.equal(fs.existsSync(path.join(target, 'marker.txt')), true, 'the link target was not deleted through the link');
   assert.equal(fs.lstatSync(link).isSymbolicLink(), true, 'the link itself was not replaced or followed');
 });
+
+// 30a (class ii, node/runtime.md section 1): the gate entry copied ALONE into an empty tree has every local lib missing. It must still
+// end with enumerated FAIL lines and its own summary, never die at link time with ERR_MODULE_NOT_FOUND and no FAIL line.
+test('verify.mjs run ALONE in an empty tree: a FAIL line and the summary, no ERR_MODULE_NOT_FOUND and no stack frame (30a, class ii)', (t) => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-verifygate-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dest = path.join(root, 'scripts', 'verify.mjs');
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(path.join(repo, 'scripts', 'verify.mjs'), dest);
+  const r = spawnSync(process.execPath, [dest], { cwd: root, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  assert.ok(!(r.error && r.error.code === 'ETIMEDOUT'), `verify.mjs did not finish within ${SPAWN_TIMEOUT_MS} ms`);
+  const stdout = r.stdout ?? '';
+  const stderr = r.stderr ?? '';
+  assert.notEqual(r.status, 0, `fail LOUD: everything is missing\n${stdout}`);
+  assert.doesNotMatch(stderr, /ERR_MODULE_NOT_FOUND/, `the gate must not die on its own imports\n${stderr}`);
+  assert.doesNotMatch(stderr, /^\s+at /m, `a raw stack trace is the banned failure mode\n${stderr}`);
+  assert.match(stdout, /^\s+FAIL /m, `at least one enumerated FAIL line\n${stdout}`);
+  assert.match(stdout, /\nVERIFY: FAIL \(\d+\)/, `the run must reach its own summary line\n${stdout}`);
+});
