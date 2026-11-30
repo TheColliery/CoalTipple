@@ -766,6 +766,57 @@ test('verify.mjs: a git that never answers is a FAIL naming the timeout, never "
   assert.ok(!(r.error && r.error.code === 'ETIMEDOUT'), 'the gate must end on its own clocks, not be killed by the test');
   assert.ok(Date.now() - started < 80000, 'ended well inside the sleeping git\'s 120 s');
   assert.match(r.stdout, /FAIL pointer check: git rev-parse timed out after \d+ ms/, r.stdout);
-  assert.doesNotMatch(r.stdout, /ok\s+every in-scope path citation resolves/, 'a hung git must not leave the pass line');
+  // 30a F-1: first run on POSIX (WSL) showed the pass line IS still printed after the FAIL, labelled as the no-git fallback ("NO-GIT FALLBACK literal ... no-git: nothing
+  // probed"); the old assertion that it was absent was wrong. The honest claim is that it never says git-derived.
+  assert.doesNotMatch(r.stdout, /ok\s+every in-scope path citation resolves[^\n]*git-derived/, 'a hung git must not leave a pass line that claims git-derived');
+  assert.match(r.stdout, /VERIFY: FAIL \(\d+\)/, 'the run ends on its own summary');
   assert.equal(r.status, 1);
+});
+
+// 30a F-1 (INSPECT of 20f5b00): the sleeping git above sleeps on EVERY call, so the gate stops at rev-parse and the later FAIL branches (ls-files -z,
+// ls-files --error-unmatch) are never reached. This shim hands every call to the REAL git and sleeps only on the one call named in its own text (an env
+// switch would not survive: the gate hands git an allowlisted env), so the gate gets past rev-parse and the hang lands on the call under test.
+// POSIX only: spawnSync resolves a shell-script git only there; a visible skip elsewhere, as for the leg above.
+function findOnPath(name) {
+  for (const d of (process.env.PATH || '').split(path.delimiter)) {
+    const p = path.join(d, name);
+    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch { /* not in this folder */ }
+  }
+  return null;
+}
+function runGateWithGitSlowOn(t, slow) {
+  if (process.platform === 'win32') { t.skip('spawnSync resolves only .exe/.com on Windows, so a shell-script git cannot stand in here; CI runs this leg on ubuntu and macOS'); return null; }
+  const realGit = findOnPath('git');
+  if (!realGit || !/^[\w./+-]+$/.test(realGit)) { t.skip('no plain git path on PATH to hand the other calls to'); return null; }
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-slowcall-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  const shim = path.join(bin, 'git');
+  fs.writeFileSync(shim, `#!/bin/sh\nif [ "$1 $2" = "${slow}" ]; then exec sleep 120; fi\nexec ${realGit} "$@"\n`, { mode: 0o755 });
+  const where = spawnSync('sh', ['-c', 'command -v git'], { env: { PATH: bin + path.delimiter + process.env.PATH }, encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' });
+  if ((where.stdout || '').trim() !== shim) { t.skip('the shim did not resolve first on PATH'); return null; }
+  const tree = mkGitSandbox().tmp;
+  t.after(() => fs.rmSync(tree, { recursive: true, force: true }));
+  const started = Date.now();
+  const r = spawnSync(process.execPath, [path.join(tree, 'scripts', 'verify.mjs')], { cwd: tree, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH } });
+  assert.ok(!(r.error && r.error.code === 'ETIMEDOUT'), 'the gate must end on its own clocks, not be killed by the test');
+  assert.ok(Date.now() - started < 100000, 'ended well inside the sleeping call\'s 120 s');
+  assert.equal(r.status, 1, r.stdout);
+  return r;
+}
+
+test('verify.mjs: a git that answers rev-parse and hangs on ls-files -z is a FAIL at that call, never the quiet fallback (30a F-1)', (t) => {
+  const r = runGateWithGitSlowOn(t, 'ls-files -z');
+  if (!r) return;
+  assert.match(r.stdout, /FAIL pointer check: git ls-files timed out after \d+ ms/, r.stdout);
+  assert.doesNotMatch(r.stdout, /--error-unmatch timed out/, 'only the call under test hung');
+});
+
+test('verify.mjs: a git that answers rev-parse and hangs on ls-files --error-unmatch is ONE FAIL naming it, never "untracked" (30a F-1)', (t) => {
+  const r = runGateWithGitSlowOn(t, 'ls-files --error-unmatch');
+  if (!r) return;
+  const hits = r.stdout.split(/\r?\n/).filter((l) => /FAIL pointer check: git ls-files --error-unmatch timed out after \d+ ms on /.test(l));
+  assert.equal(hits.length, 1, `exactly one such FAIL (later citations read the disk, no second git):\n${r.stdout}`);
+  assert.doesNotMatch(r.stdout, /FAIL pointer check: git ls-files timed out/, 'only the call under test hung');
 });
