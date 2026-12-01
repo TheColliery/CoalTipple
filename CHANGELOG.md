@@ -2,6 +2,16 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.18] - 2026-12-01
+
+update names every routing-off key; fableConsent docs match the code
+
+### Fixed
+- **`/coaltipple update` names the deprecated `routing: false` off-state (T-29te-1).** The routing-off list at the top of `commands/update.md` (and its `plugin/` copy) named `enableRouting`, `mode` and `disableRouting`, but not `routing`, which the conductor still honours. A user who set only the deprecated key could have the manual update path run while routing was off. The list now names both keys, and a kept test (`scripts/lib/skill-offstate-first.test.mjs`) checks that the command and the SKILL.md off-state list agree.
+- **README Permissions no longer says the skill always asks before spending money.** It asks before the fable rung unless the project `fableConsent` key already says yes (`README.md`, the Permissions bullet).
+- **README Configure row for `fableConsent` states the residue (`README.md`, the `fableConsent` row).** A project `true` stands unless the global file sets an explicit `false`, so a cloned repository can set it and skip the ask when the global file has no explicit `false`. The check is prose the agent follows.
+- **SECURITY.md names the clone-borne `fableConsent: true` as residual (`SECURITY.md`, the named-residual bullet).** The merge does not clamp it the way it clamps `mode` and `updateMode` (`scripts/lib/config-load.mjs:342-344`). No code guards the ask; this is the same residual `SKILL.md` already states in prose.
+
 ## [1.8.17] - 2026-11-28
 
 a slash-invoked /coaltipple is ordered to read the config and check the off-state first
