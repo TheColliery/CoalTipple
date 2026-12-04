@@ -18,7 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { TARGETS, ACTUATING, detectPresentAgents } from './lib/targets.mjs';
 import { loadInstallRecord, saveInstallRecord, folderHashes, sameHashes } from './lib/install-record.mjs';
-import { takeLock, holdsLock, releaseLock, lockPathFor } from './lib/install-lock.mjs';
+import { takeLock, holdsLock, releaseLock, lockPathFor, lockDir } from './lib/install-lock.mjs';
 import { readConfigBounded } from './lib/config-bound.mjs';
 import { physicalForCreate } from './lib/physical-path.mjs';
 import { buildFloorRanking, writeRankingAtomic, loadRanking } from './lib/classify.mjs';
@@ -138,13 +138,15 @@ function recordInstall(dest, installed, tr) {
   const skills = {};
   if (installed) { const h = folderHashes(path.join(dest, SKILL)); if (h) skills[SKILL] = h; }
   else if (tr.entry && Object.hasOwn(tr.entry.skills, SKILL) && lexists(path.join(dest, SKILL))) skills[SKILL] = tr.entry.skills[SKILL];
-  const next = tr.record;
-  if (!Object.keys(skills).length && !Object.hasOwn(next.targets, key)) return; // nothing recorded, nothing to change
-  if (Object.keys(skills).length) next.targets[key] = { version: installed || !tr.entry ? pluginVersion() : tr.entry.version, skills };
-  else delete next.targets[key];
-  assertHeld();
-  try { saveInstallRecord(os.homedir(), next); }
-  catch (e) { console.warn(`  [warn] could not write the install record: ${e.message}`); process.exitCode = 1; }
+  if (!Object.keys(skills).length && !Object.hasOwn(tr.record.targets, key)) return; // nothing recorded, nothing to change
+  const entry = Object.keys(skills).length ? { version: installed || !tr.entry ? pluginVersion() : tr.entry.version, skills } : null;
+  // 36a: only this target's entry is the delta, applied to the record as it is on disk NOW (updateRecord), never the copy loaded at the start of the run.
+  const r = updateRecord((rec) => {
+    if (entry) rec.targets[key] = entry;
+    else if (Object.hasOwn(rec.targets, key)) delete rec.targets[key];
+    else return false;
+  });
+  if (!r.ok) { console.warn(`  [warn] could not write the install record: ${r.error.message}`); process.exitCode = 1; }
 }
 
 // ─── The per-target lock (29gj) ──────────────────────────────────────────────
@@ -180,6 +182,50 @@ function assertHeld() {
   let ok = false;
   try { ok = holdsLock(held.lockPath, held.token); } catch { ok = false; }
   if (!ok) { held.lost = true; throw new LockLost('the install lock was taken over'); }
+}
+// ─── The record lock (36a) ───────────────────────────────────────────────────
+// Two runs on DIFFERENT targets share the one install record, and the target lock does not cover that. Each run used to save the copy it loaded at the start of its
+// run, so the run that saved last dropped the other's `targets` entry or `pending` work folder. Every record write now goes through updateRecord: it takes a short-held
+// exclusive lock (`record.lock` in the same lock folder; a name that is not 16 hex cannot collide with a target's), RE-READS the record from disk, applies ONLY this
+// run's delta, saves atomically and releases. The lock is never held across a swap, so installs on different targets still run in parallel. Lock order is fixed: the
+// target lock first, then the record lock, never the reverse. The copy loaded at the start (`tr.record`) stays the read-only base for verdicts and is never saved.
+// mutate(record) edits the fresh record and returns false for "nothing to change" (no save). { ok: true } or { ok: false, error }: a record this CoalTipple cannot use
+// (newer) is left alone and reads as ok with nothing written, as before. A holder whose target lock was taken over throws LockLost before anything is taken.
+const RECORD_LOCK_NAME = 'record.lock';
+const RECORD_LOCK_WAIT_MS = 10000;
+function updateRecord(mutate) {
+  assertHeld();
+  const home = os.homedir();
+  const lockPath = path.join(lockDir(home), RECORD_LOCK_NAME);
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  const started = Date.now();
+  let got;
+  for (;;) {
+    try { got = takeLock(lockPath); }
+    catch (e) {
+      // Windows answers EPERM, EBUSY or EACCES to an exclusive create while another run's delete of the same lock is still pending: that is "held", not a failure
+      if (!(e && ['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) || Date.now() - started > RECORD_LOCK_WAIT_MS) return { ok: false, error: e };
+      Atomics.wait(cell, 0, 0, 25);
+      continue;
+    }
+    if (got.ok) break;
+    if (Date.now() - started > RECORD_LOCK_WAIT_MS) {
+      const who = got.busy.pid === null ? 'an unknown process' : `process ${got.busy.pid}`;
+      return { ok: false, error: new Error(`the record lock ${lockPath} is held by ${who}; the record was not changed. It is released on its own after 30 minutes, or you can delete that file if no install is running`) };
+    }
+    Atomics.wait(cell, 0, 0, 25); // a record write takes milliseconds: a bounded wait, never forever
+  }
+  try {
+    const loaded = loadInstallRecord(home);
+    if (loaded.state === 'newer') return { ok: true, changed: false };
+    if (mutate(loaded.record) === false) return { ok: true, changed: false };
+    saveInstallRecord(home, loaded.record);
+    return { ok: true, changed: true };
+  } catch (e) { return { ok: false, error: e }; }
+  finally {
+    try { releaseLock(lockPath, got.token); }
+    catch (e) { console.warn(`  [warn] could not release the record lock ${lockPath}: ${e.message}`); process.exitCode = 1; }
+  }
 }
 // Runs fn under the lock for `dest`. 'busy' when another run holds it (nothing was changed) or when the lock was taken over mid-run; 'ok' otherwise.
 // A target that cannot be resolved takes no lock and runs as before; a lock folder that cannot be written warns and runs unlocked.
@@ -231,25 +277,23 @@ const WORK_PREFIX = '.coaltipple-install-';
 const WORK_RE = /^\.coaltipple-install-[0-9a-f]{16}$/;
 const pendingList = (rec) => (Array.isArray(rec.pending) ? rec.pending.filter((p) => typeof p === 'string') : []);
 function setPending(rec, list) { if (list.length) rec.pending = list; else delete rec.pending; }
-function saveQuiet(tr) {
-  assertHeld();
-  try { saveInstallRecord(os.homedir(), tr.record); return true; }
-  catch (e) { console.warn(`  [warn] could not write the install record: ${e.message}`); process.exitCode = 1; return false; }
+// Applies `removed` (a Set of work-folder paths) to the record's pending as it is on disk now; warns when the record cannot be written.
+function dropPendingEntries(removed) {
+  const r = updateRecord((rec) => {
+    const cur = pendingList(rec);
+    const kept = cur.filter((p) => !removed.has(p));
+    if (kept.length === cur.length) return false;
+    setPending(rec, kept);
+  });
+  if (!r.ok) { console.warn(`  [warn] could not write the install record: ${r.error.message}`); process.exitCode = 1; }
 }
-// Adds `holder` to pending and saves. false (and nothing kept in memory) when the record cannot be written.
-function addPending(tr, holder) {
-  assertHeld();
-  const list = pendingList(tr.record);
-  setPending(tr.record, [...list, holder]);
-  try { saveInstallRecord(os.homedir(), tr.record); return true; }
-  catch { setPending(tr.record, list); return false; }
+// Adds `holder` to pending and saves. false when the record cannot be written.
+function addPending(holder) {
+  return updateRecord((rec) => { setPending(rec, [...pendingList(rec), holder]); }).ok;
 }
-function dropPending(tr, holder) {
-  const list = pendingList(tr.record);
-  if (!list.includes(holder)) return;
+function dropPending(holder) {
   testPause('pending-drop');
-  setPending(tr.record, list.filter((p) => p !== holder));
-  saveQuiet(tr);
+  dropPendingEntries(new Set([holder]));
 }
 
 // The sweep of an earlier run's work folders under THIS target. A record entry is acted on only when its parent is this target's real path and its
@@ -300,7 +344,7 @@ function sweepWorkFolders(dest, tr) {
       next.push(p);
     }
   }
-  if (changed) { setPending(tr.record, next); saveQuiet(tr); }
+  if (changed) dropPendingEntries(new Set(list.filter((p) => !next.includes(p))));
 }
 
 // Makes this run's work folder under `dest` (which exists). Returns { holder, recorded }, or null after 5 name collisions.
@@ -308,10 +352,10 @@ function makeWorkFolder(dest, tr) {
   const destReal = fs.realpathSync.native(dest);
   for (let i = 0; i < 5; i++) {
     const holder = path.join(destReal, WORK_PREFIX + randomBytes(8).toString('hex'));
-    const recorded = tr.state !== 'newer' && addPending(tr, holder);
+    const recorded = tr.state !== 'newer' && addPending(holder);
     try { fs.mkdirSync(holder); return { holder, recorded }; }
     catch (e) {
-      if (recorded) dropPending(tr, holder);
+      if (recorded) dropPending(holder);
       if (!e || e.code !== 'EEXIST') throw e; // anything but "the name is taken" is a real failure; a taken name is never deleted
     }
   }
@@ -370,7 +414,7 @@ function installSkillLocked(dest) {
     } else {
       let gone = false;
       try { fs.rmSync(work.holder, { recursive: true, force: true }); gone = true; } catch (e) { console.warn(`  [warn] could not remove ${work.holder}: ${e.message}`); }
-      if (gone && work.recorded) dropPending(tr, work.holder);
+      if (gone && work.recorded) dropPending(work.holder);
     }
   }
   if (installed) recordInstall(dest, true, tr);
@@ -547,11 +591,14 @@ function uninstallLocked(dest) {
   }
   if (tr.state === 'ok' && tr.key !== null && tr.entry && !lexists(to)) {
     testPause('record-write'); // 36a: just before this uninstall's record write
-    assertHeld();
-    delete tr.entry.skills[SKILL];
-    if (Object.keys(tr.entry.skills).length === 0) delete tr.record.targets[tr.key];
-    try { saveInstallRecord(os.homedir(), tr.record); }
-    catch (e) { console.warn(`  [warn] could not write the install record: ${e.message}`); process.exitCode = 1; }
+    const key = tr.key;
+    const r = updateRecord((rec) => {
+      const e = Object.hasOwn(rec.targets, key) ? rec.targets[key] : undefined;
+      if (!isRecordEntry(e)) return false;
+      delete e.skills[SKILL];
+      if (Object.keys(e.skills).length === 0) delete rec.targets[key];
+    });
+    if (!r.ok) { console.warn(`  [warn] could not write the install record: ${r.error.message}`); process.exitCode = 1; }
   }
 }
 
