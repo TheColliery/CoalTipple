@@ -326,6 +326,7 @@ function installSkill(dest) {
 function installSkillLocked(dest) {
   const to = path.join(dest, 'coaltipple');
   const tr = targetRecord(dest);
+  testPause('after-load'); // 36a: the next real step after the record is loaded and before the first save it races
   // 29gi: an earlier run's work folder is swept first, because it may hold the old install that must come back before the verdict reads `to`.
   sweepWorkFolders(dest, tr);
   // 29ah: the verdict comes next. A folder CoalTipple cannot prove it wrote is kept, named, and left alone; the run exits 1 and no other step is skipped.
@@ -545,6 +546,7 @@ function uninstallLocked(dest) {
     catch (e) { console.warn(keepMessage(to, `it could not be removed safely (${e.message})`)); process.exitCode = 1; }
   }
   if (tr.state === 'ok' && tr.key !== null && tr.entry && !lexists(to)) {
+    testPause('record-write'); // 36a: just before this uninstall's record write
     assertHeld();
     delete tr.entry.skills[SKILL];
     if (Object.keys(tr.entry.skills).length === 0) delete tr.record.targets[tr.key];
