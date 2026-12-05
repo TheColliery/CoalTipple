@@ -2,6 +2,16 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.20] - 2026-12-05
+
+the hook no longer stalls on a named pipe at a config path
+
+### Security
+- **A named pipe at a config path could stall every prompt (T-36a-10).** On Linux and macOS, a named pipe at a path the conductor reads as a config file or as its update stamp made the hook wait for a writer that never came. The session's start and every prompt then stalled until the host's hook timeout. The hook read no data and wrote nothing. It now refuses any config path that is not a regular file, and opens the file without waiting for a writer. Affected versions: 1.0.0 through 1.8.19 (the hook reads the git-root config by name from 1.0.0 on; the regular-file check is new in 1.8.20).
+
+### Fixed
+- **Shipped text no longer carries internal ticket and campaign codes (T-36a-9).** The hook's comments and the first line of `references/lock.md` now say what the code does without them, and a kept test keeps those codes out of the shipped text.
+
 ## [1.8.19] - 2026-12-05
 
 the installer keeps every target's record entry when two runs overlap
