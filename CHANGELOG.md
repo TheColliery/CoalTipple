@@ -2,6 +2,13 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.19] - 2026-12-05
+
+the installer keeps every target's record entry when two runs overlap
+
+### Fixed
+- **Two installer runs on different targets no longer drop each other's record entry (36a, MEDIUM #10).** The install record is shared across targets, and each run saved the copy it had loaded at its start, so the run that saved last could remove another target's entry or forget a work folder recorded under `pending`. Every record write now takes a short-held lock (`record.lock` in the installer's lock folder under `~/.claude/coal/coaltipple/locks/`), re-reads the record from disk, applies only its own change and saves. The race is covered by `scripts/lib/install-record-race.test.mjs`. `README.md` and `SECURITY.md` say the same in their install sections. If another run holds that record lock for 10 seconds, or the lock cannot be taken for another reason, the install is refused before anything is swapped: exit 1, the target and the record are left as they were, and a `[busy]` or `[refused]` line names the lock.
+
 ## [1.8.18] - 2026-12-01
 
 update names every routing-off key; fableConsent docs match the code
