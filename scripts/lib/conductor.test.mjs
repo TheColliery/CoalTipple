@@ -859,3 +859,64 @@ for (const key of ['enableRouting', 'routing']) {
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 }
+
+// ---------------------------------------------------------------------------
+// 36q (a pipe at a name the hook opens): a FIFO at a config candidate, at the global config, or at the update stamp must never be OPENED BY NAME: an open waits for a
+// writer, and the hook runs on SessionStart and on every prompt. Each leg spawns the REAL hook with a short kill-timeout (a hung child is killed and reads as RED: status null)
+// and asserts exit 0, an empty stderr and the normal sanctioned line. The FIFO is made by `mkfifo` and gated by PROBE (it must exist as a FIFO to lstat), never by process.platform:
+// where none can be made the leg skips VISIBLY. The legs that need no FIFO (the fableConsent line) run on every OS.
+// ---------------------------------------------------------------------------
+const FIFO_BOUND_MS = 8000;
+function makeFifo(p) {
+  try {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const r = spawnSync('mkfifo', [p], { timeout: 10000, stdio: 'ignore' });
+    return r.status === 0 && fs.lstatSync(p).isFIFO();
+  } catch { return false; }
+}
+function sessionBounded(dir, home) {
+  const env = sandboxEnv(home);
+  return spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart' }), cwd: dir, env, encoding: 'utf8', timeout: FIFO_BOUND_MS, killSignal: 'SIGKILL' });
+}
+function assertReturned(r, what) {
+  assert.notEqual(r.error && r.error.code, 'ETIMEDOUT', `${what}: the hook hung (killed at ${FIFO_BOUND_MS} ms)`);
+  assert.equal(r.status, 0, `${what}: exit 0 (${r.error || r.stderr})`);
+  assert.equal(r.stderr, '', `${what}: silent stderr`);
+  assert.match(r.stdout, /routing active/, `${what}: the sanctioned contract line`);
+}
+
+test('36q: a FIFO at EACH project config candidate is skipped silently, never opened, and the next valid candidate is still read', (t) => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-fifo-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, '.git'));
+  const cands = projectConfigCandidates(root);
+  if (!makeFifo(path.join(root, 'probe-fifo'))) { t.skip('no mkfifo: this box cannot make a FIFO (probed), so the pipe legs run on POSIX CI'); return; }
+  fs.rmSync(path.join(root, 'probe-fifo'), { force: true });
+  for (let i = 0; i < cands.length; i++) {
+    const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-fifo-home-'));
+    for (const c of cands) fs.rmSync(c, { force: true });
+    assert.ok(makeFifo(cands[i]), `a FIFO at candidate ${i}`);
+    const next = cands[i + 1];
+    if (next) { fs.mkdirSync(path.dirname(next), { recursive: true }); fs.writeFileSync(next, JSON.stringify({ language: 'th' })); }
+    const r = sessionBounded(root, home);
+    fs.rmSync(home, { recursive: true, force: true });
+    assertReturned(r, `candidate ${i}`);
+    assert.equal(lines(r.stdout, 'UNREADABLE').length, 0, `candidate ${i}: a pipe is skipped silently, not named`);
+    if (next) assert.match(r.stdout, /Respond to the user in Thai/, `candidate ${i}: the next valid candidate is read`);
+    fs.rmSync(cands[i], { force: true }); if (next) fs.rmSync(next, { force: true });
+  }
+});
+
+test('36q: a FIFO at the GLOBAL config and a FIFO at the update stamp are never read or waited on', (t) => {
+  const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-fifo-home-'));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-fifo-dir-'));
+  t.after(() => { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(dir, { recursive: true, force: true }); });
+  fs.mkdirSync(path.join(dir, '.git'));
+  const globalCfg = path.join(home, '.claude', '.coaltipple.json');
+  if (!makeFifo(globalCfg)) { t.skip('no mkfifo: this box cannot make a FIFO (probed), so the pipe legs run on POSIX CI'); return; }
+  assertReturned(sessionBounded(dir, home), 'global config');
+  fs.rmSync(globalCfg, { force: true });
+  const stamp = path.join(home, '.claude', 'coal', 'coaltipple', 'update-check');
+  assert.ok(makeFifo(stamp), 'a FIFO at the update stamp');
+  assertReturned(sessionBounded(dir, home), 'update stamp');
+});
