@@ -204,14 +204,19 @@ function updateRecord(mutate) {
     try { got = takeLock(lockPath); }
     catch (e) {
       // Windows answers EPERM, EBUSY or EACCES to an exclusive create while another run's delete of the same lock is still pending: that is "held", not a failure
-      if (!(e && ['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) || Date.now() - started > RECORD_LOCK_WAIT_MS) return { ok: false, error: e };
+      const transient = e && ['EPERM', 'EBUSY', 'EACCES'].includes(e.code);
+      if (!transient) return { ok: false, kind: 'unusable', lockPath, error: e };
+      if (Date.now() - started > RECORD_LOCK_WAIT_MS) {
+        // 36m F-3: past the bound this is NOT a held lock, it is a permission error that never cleared (a read-only folder, an ACL): say so
+        return { ok: false, kind: 'unusable', lockPath, error: new Error(`${e.code}: creating ${lockPath} kept failing for ${RECORD_LOCK_WAIT_MS / 1000} s. That is a permission error, not another run holding the lock`) };
+      }
       Atomics.wait(cell, 0, 0, 25);
       continue;
     }
     if (got.ok) break;
     if (Date.now() - started > RECORD_LOCK_WAIT_MS) {
       const who = got.busy.pid === null ? 'an unknown process' : `process ${got.busy.pid}`;
-      return { ok: false, error: new Error(`the record lock ${lockPath} is held by ${who}; the record was not changed. It is released on its own after 30 minutes, or you can delete that file if no install is running`) };
+      return { ok: false, kind: 'held', lockPath, who, error: new Error(`the record lock ${lockPath} is held by ${who}; the record was not changed. It is released on its own after 30 minutes, or you can delete that file if no install is running`) };
     }
     Atomics.wait(cell, 0, 0, 25); // a record write takes milliseconds: a bounded wait, never forever
   }
@@ -287,9 +292,14 @@ function dropPendingEntries(removed) {
   });
   if (!r.ok) { console.warn(`  [warn] could not write the install record: ${r.error.message}`); process.exitCode = 1; }
 }
-// Adds `holder` to pending and saves. false when the record cannot be written.
+// Adds `holder` to pending and saves. The updateRecord result: ok, or { kind: 'held' | 'unusable' } when the record lock could not be taken, else a write failure.
 function addPending(holder) {
-  return updateRecord((rec) => { setPending(rec, [...pendingList(rec), holder]); }).ok;
+  return updateRecord((rec) => { setPending(rec, [...pendingList(rec), holder]); });
+}
+// 36m (F-1, F-2): the text when the FIRST record write of an install cannot take the record lock and the install is refused before the swap.
+function lockRefusal(dest, r) {
+  if (r.kind === 'held') return `  [busy] another CoalTipple run holds the install record lock ${r.lockPath} (${r.who}), so this install of ${dest} was refused before it changed anything. Wait for that run to finish, then run the command again. If no install is running, the lock is released on its own after 30 minutes, or you can delete the file ${r.lockPath}.`;
+  return `  [refused] the install lock folder ${path.dirname(r.lockPath)} cannot be used (${r.error.message}), so this install of ${dest} was refused before it changed anything. Make that path a folder you can write (a file or a read-only folder is in the way), then run the command again.`;
 }
 function dropPending(holder) {
   testPause('pending-drop');
@@ -352,7 +362,10 @@ function makeWorkFolder(dest, tr) {
   const destReal = fs.realpathSync.native(dest);
   for (let i = 0; i < 5; i++) {
     const holder = path.join(destReal, WORK_PREFIX + randomBytes(8).toString('hex'));
-    const recorded = tr.state !== 'newer' && addPending(holder);
+    const add = tr.state !== 'newer' ? addPending(holder) : null;
+    // the record lock could not be taken: refuse BEFORE the swap (no work folder exists yet), never land an install its own uninstall would refuse
+    if (add !== null && !add.ok && (add.kind === 'held' || add.kind === 'unusable')) return { refused: add };
+    const recorded = add !== null && add.ok;
     try { fs.mkdirSync(holder); return { holder, recorded }; }
     catch (e) {
       if (recorded) dropPending(holder);
@@ -385,6 +398,7 @@ function installSkillLocked(dest) {
   // Divergence from CoalMine 3.25.1: one work folder per run, named by randomBytes, instead of pid-marked siblings; the record's `pending` is what
   // lets a later run prove the folder was ours.
   const work = makeWorkFolder(dest, tr);
+  if (work !== null && work.refused) { console.error(lockRefusal(dest, work.refused)); process.exitCode = 1; return; }
   if (work === null) { console.warn(`  [warn] could not make a work folder under ${dest}: five names were all taken. Nothing was installed.`); process.exitCode = 1; return; }
   const staging = path.join(work.holder, 'new');
   const backup = path.join(work.holder, 'old');

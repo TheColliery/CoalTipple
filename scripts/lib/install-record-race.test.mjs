@@ -140,3 +140,46 @@ test(`R4. unpaused concurrent installs on two targets are both recorded, ${ROUND
   }
   assert.deepEqual(lost, [], 'rounds where a target or a pending entry was lost');
 });
+
+// 36m (F-1 and F-2 of the INSPECT): when the FIRST record write of an install (the pending save) cannot take `record.lock`, the install is REFUSED before the swap:
+// the target is as it was, no work folder, the record unchanged, exit 1, and the message says which kind it was. The old code swapped the new copy in with no record
+// entry, and the next uninstall then refused its own install. Each leg first installs T0 so a record exists to compare.
+const recordLockDir = (sb) => path.join(sb.home, '.claude', 'coal', 'coaltipple', 'locks');
+function refusedInstallState(sb, t1) {
+  return { dirents: fs.readdirSync(t1), record: fs.readFileSync(recordPath(sb), 'utf8') };
+}
+
+test('R5. a live-looking record.lock refuses the install before the swap, says it is held, and changes nothing', (t) => {
+  const sb = sandbox(t);
+  const t0 = sb.target('p0/skills');
+  const t1 = sb.target('p1/skills');
+  assert.equal(runOnce(sb, t0).status, 0);
+  const before = fs.readFileSync(recordPath(sb), 'utf8');
+  const lock = path.join(recordLockDir(sb), 'record.lock');
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'foreign0123456789', startedAt: new Date().toISOString() }) + '\n', 'utf8');
+  const r = runOnce(sb, t1);
+  assert.equal(r.status, 1, `exit 1: ${r.stdout}${r.stderr}`);
+  assert.deepEqual(refusedInstallState(sb, t1).dirents, [], 'the target is as it was: no coaltipple folder and no work folder');
+  assert.equal(fs.readFileSync(recordPath(sb), 'utf8'), before, 'the record is byte for byte what it was');
+  assert.equal(fs.existsSync(lock), true, 'the foreign lock was not removed');
+  assert.match(r.stderr, /\[busy\].*record lock/, 'the message says the record lock is held by another run');
+  assert.ok(r.stderr.includes(lock), 'the message names the lock file to delete');
+});
+
+test('R6. a lock folder that cannot be used refuses the install before the swap, says so, and changes nothing', (t) => {
+  const sb = sandbox(t);
+  const t0 = sb.target('p0/skills');
+  const t1 = sb.target('p1/skills');
+  assert.equal(runOnce(sb, t0).status, 0);
+  const before = fs.readFileSync(recordPath(sb), 'utf8');
+  const dir = recordLockDir(sb);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.writeFileSync(dir, 'a file where the lock folder belongs\n', 'utf8');
+  const r = runOnce(sb, t1);
+  assert.equal(r.status, 1, `exit 1: ${r.stdout}${r.stderr}`);
+  assert.deepEqual(refusedInstallState(sb, t1).dirents, [], 'the target is as it was: no coaltipple folder and no work folder');
+  assert.equal(fs.readFileSync(recordPath(sb), 'utf8'), before, 'the record is byte for byte what it was');
+  assert.match(r.stderr, /\[refused\].*cannot be used/, 'the message says the lock folder cannot be used');
+  assert.ok(r.stderr.includes(dir), 'the message names the lock folder');
+  assert.doesNotMatch(r.stderr, /\[busy\].*record lock/, 'it is not reported as a held lock');
+});
