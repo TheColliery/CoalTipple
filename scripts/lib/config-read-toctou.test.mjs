@@ -61,7 +61,7 @@ function seam(c, mode) {
   const realOpen = fs.openSync;
   const state = { fired: false, opens: 0 };
   fs.openSync = function seamOpen(p, flags, ...rest) {
-    const reading = flags === undefined || flags === 'r' || flags === 0;
+    const reading = flags === undefined || flags === 'r' || (typeof flags === 'number' && (flags & 3) === fs.constants.O_RDONLY);
     if (reading && path.resolve(String(p)).toLowerCase() === c.target.toLowerCase()) {
       state.opens += 1;
       if (!state.fired && mode !== 'count') {

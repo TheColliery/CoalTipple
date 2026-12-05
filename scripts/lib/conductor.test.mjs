@@ -917,6 +917,7 @@ test('36q: a FIFO at the GLOBAL config and a FIFO at the update stamp are never 
   assertReturned(sessionBounded(dir, home), 'global config');
   fs.rmSync(globalCfg, { force: true });
   const stamp = path.join(home, '.claude', 'coal', 'coaltipple', 'update-check');
+  fs.rmSync(stamp, { force: true }); // the first run above wrote the stamp as a regular file, and mkfifo refuses an existing path
   assert.ok(makeFifo(stamp), 'a FIFO at the update stamp');
   assertReturned(sessionBounded(dir, home), 'update stamp');
 });

@@ -21,7 +21,7 @@ const watched = new Set();
 const note = (o) => { if (mark) fs.appendFileSync(mark, JSON.stringify(o) + '\n'); };
 
 fs.openSync = function tcOpen(p, flags, ...rest) {
-  const reading = flags === undefined || flags === 'r' || flags === 0;
+  const reading = flags === undefined || flags === 'r' || (typeof flags === 'number' && (flags & 3) === fs.constants.O_RDONLY);
   if (!fired && target && reading && same(p, target)) {
     fired = true;
     if (mode === 'junction') {
