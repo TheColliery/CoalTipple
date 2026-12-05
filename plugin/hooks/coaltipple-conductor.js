@@ -15,7 +15,7 @@ const os = require('os');
 // --- config cascade (BOM- and comment-tolerant, cached): GLOBAL then PROJECT ---
 //   GLOBAL  = <home>/.claude/.coaltipple.json   the user's defaults for ALL projects
 //   PROJECT = optional per-project OVERRIDE, resolved under an agent dir (namespace
-//             campaign #69+#39, owner-designated 2026-08-08) -- see the
+//             move, 2026-08-08) -- see the
 //             projectConfigCandidates walk below for the full read order and the
 //             LEGACY fallback it still honors.
 // Shallow per-key merge, PROJECT wins (project > global > schema default). Either
@@ -35,7 +35,7 @@ function findGitRoot(startDir) {
     dir = parent;
   }
 }
-// E2-4 class (14a, hooks-safety.md section 10): the project's tool-owned paths arrive with a CLONED repo, so a link (junction/symlink) anywhere between the
+// Link class (hooks-safety.md section 10): the project's tool-owned paths arrive with a CLONED repo, so a link (junction/symlink) anywhere between the
 // project root and a candidate could make this hook READ a stranger's file from outside the project. containedPath proves no link redirects a candidate (both
 // sides through fs.realpathSync.native, the physical path must EQUAL the literal expected one); a refused candidate is read as ABSENT, silently (Phoenix #4/#13).
 // This block is an inlined VERBATIM copy of scripts/lib/contain.mjs (Phoenix #9: the hook cannot import); verify.mjs fails if the two drift.
@@ -71,10 +71,10 @@ function containedPath(projectRoot, target) {
   return actual !== null && actual === path.join(realRoot, rel) ? actual : null;
 }
 // </contain-shared: physical+containedPath>
-// Namespace campaign (#69+#39): first-found-wins over the SAME order as
+// Namespace move: first-found-wins over the SAME order as
 // config-load.mjs's projectConfigCandidates -- own agent dir (always .claude for
 // this room) -> .agents -> .gemini -> LEGACY-1 <gitroot>/.claude/.coaltipple.json
-// -> LEGACY-2 <gitroot>/.coaltipple.json (UMB-133).
+// -> LEGACY-2 <gitroot>/.coaltipple.json.
 const AGENT_DIR_ORDER = ['.claude', '.agents', '.gemini'];
 function projectConfigCandidates(cwd) {
   const root = findGitRoot(cwd);
@@ -131,12 +131,12 @@ function stripJsonc(content, counter) {
   if (counter) counter.steps += steps;
   return out;
 }
-// UMB-174(b) -- returns { cfg, reason }, never a bare object-or-null. An ABSENT file
+// Returns { cfg, reason }, never a bare object-or-null. An ABSENT file
 // (ENOENT) is the normal, silent case: reason stays null, nothing to report. Any other
 // failure mode is a file that EXISTS but could not be turned into a config, and each
 // gets its own named reason so the SessionStart report (projectConfigNotices, below)
 // can tell a user WHY their file was skipped instead of silently treating it as if it
-// were never there -- the exact gap UMB-174 exists to close.
+// were never there -- the exact gap this return shape exists to close.
 // BOM strip happens BEFORE any parse/classification attempt, matching config-load.mjs's
 // readJsonc and configure.mjs's parseConfig (verified consistent, not re-derived here) --
 // a BOM-prefixed VALID object must be READ, never reported as "malformed JSON" by an
@@ -144,7 +144,7 @@ function stripJsonc(content, counter) {
 // A config file over this many bytes is never read whole and never stripped: it is named (too large) and skipped.
 // Held equal with scripts/lib/config-bound.mjs by scripts/lib/jsonc-sync.mjs.
 const MAX_CONFIG_BYTES = 1024 * 1024;
-// 29nn (T, the check-then-use window): the openChecked block below is scripts/lib/config-bound.mjs's, inlined verbatim (Phoenix #9: the hook cannot import; scripts/verify.mjs fails if the
+// The check-then-use window: the openChecked block below is scripts/lib/config-bound.mjs's, inlined verbatim (Phoenix #9: the hook cannot import; scripts/verify.mjs fails if the
 // two drift). A PROJECT file is read with its project root: a link in the folder chain, a link at the file, or a file that is not the one lstat checked (dev and ino compared with the
 // opened handle) is REFUSED and reads as ABSENT, silently (Phoenix #4 and #13): a file swapped at its own name is never read where the volume reports an inode. On a volume that reports inode 0 the dev/ino compare is skipped (the
 // header comment of scripts/lib/config-bound.mjs), so that leg is the old check by name. ONE further exception, a stated limit: a folder of the chain swapped for a link after the walk and before the file's
@@ -168,12 +168,15 @@ function openChecked(file, root) {
     st = fs.statSync(file, { bigint: true });
   }
   if (st.isDirectory()) throw refuse('EISDIR', 'the config is a folder');
+  if (!st.isFile()) throw refuse('ENOTREG', 'the config is not a regular file (a pipe, a device or a socket is never read or waited on)'); // a FIFO's open would wait for a writer, forever
   // STATED LIMIT (T-82): a folder of the chain swapped for a link AFTER the walk above and BEFORE the lstat of the file is still read: the lstat, this open and the fstat then all
-  // agree on the outside file, so the compare below cannot see it. Node's fs offers no handle-relative walk on any platform (CoalLedger's measurement 29np; Linux's only close, /proc/self/fd,
+  // agree on the outside file, so the compare below cannot see it. Node's fs offers no handle-relative walk on any platform (a measurement of CoalLedger's; Linux's only close, /proc/self/fd,
   // is not taken), so this residual stays; it is not a later fix.
-  const fd = fs.openSync(file, 'r');
+  // O_NONBLOCK where the platform has it (POSIX; undefined on Windows, where no pipe sits at a file path): a FIFO swapped in after the lstat then opens at once, and the fstat below refuses it, instead of the open waiting for a writer.
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   try {
     const hs = fs.fstatSync(fd, { bigint: true });
+    if (!hs.isFile()) throw refuse('ENOTREG', 'the config is not a regular file (a pipe, a device or a socket is never read or waited on)');
     if (st.ino !== 0n && hs.ino !== 0n && (hs.dev !== st.dev || hs.ino !== st.ino)) throw refuse('ECHANGED', 'the config file is not the one that was checked (it changed between the check and the open)');
     return { fd, size: Number(hs.size) };
   } catch (e) {
@@ -182,6 +185,10 @@ function openChecked(file, root) {
   }
 }
 // </identity-read-shared: openChecked>
+// A project candidate counts as present only when it is a regular file or a link (a link is refused at the read, silently): a folder, a FIFO, a device or a socket at a candidate name is skipped as if absent, so the walk goes on to the next candidate and nothing is ever opened that could wait for a writer. lstat does not block.
+function candidateIsPresent(c) {
+  try { const s = fs.lstatSync(c); return s.isSymbolicLink() || s.isFile() || s.isDirectory(); } catch { return false; }
+}
 function readCfgFile(file, root) {
   let content;
   try {
@@ -192,7 +199,7 @@ function readCfgFile(file, root) {
     } finally { fs.closeSync(fd); }
   } catch (e) {
     if (e.code === 'ENOENT') return { cfg: null, reason: null }; // absent -- nothing to report
-    if (e.code === 'ELINK' || e.code === 'ECHANGED') return { cfg: null, reason: null }; // refused (a link, or a file swapped in after the check): read as absent, never reported
+    if (e.code === 'ELINK' || e.code === 'ECHANGED' || e.code === 'ENOTREG') return { cfg: null, reason: null }; // refused (a link, a file swapped in after the check, or a pipe, device or socket that is not a regular file): read as absent, never reported
     if (e.code === 'EISDIR') return { cfg: null, reason: 'a directory' };
     return { cfg: null, reason: 'unreadable' }; // EACCES / EPERM / any other read failure
   }
@@ -216,17 +223,17 @@ function readCfgFile(file, root) {
 // scripts/lib/config-load.mjs (used by configure.mjs --list), not duplicated here dead.
 // Index 0 = safest. Keep in sync with config-load.mjs's SAFER_ENUM (same ordering rationale).
 const SAFER_ENUM = { mode: ['off', 'delegation', 'escalation', 'auto'], updateMode: ['off', 'remind', 'ask', 'auto'] };
-// R2 (hooks-safety.md §9, corrected 2026-07-27): an ABSENT global is the SCHEMA DEFAULT,
+// hooks-safety.md §9 (corrected 2026-07-27): an ABSENT global is the SCHEMA DEFAULT,
 // not "nothing to clamp" -- matches config-load.mjs's SCHEMA_DEFAULT_ENUM (mode's default
 // 'auto' is a no-op ceiling; updateMode's 'ask' genuinely protects a zero-customization
 // install). fableConsent has no entry here at all (see the header comment above), so it
 // never needed this and isn't part of the discussion the config-load.mjs comment records.
 const SCHEMA_DEFAULT_ENUM = { mode: 'auto', updateMode: 'ask' };
-// T-29ar-6: the routing master switch and its legacy name are LOWER-ONLY. Safe end = false (routing off, read by
+// The routing master switch and its legacy name are LOWER-ONLY. Safe end = false (routing off, read by
 // routingOff below), schema default = true, so a project false always wins and anything else (true, or a non-boolean)
 // reads as the effective global: false only when the global is an explicit false. Keep in sync with config-load.mjs's SAFER_LOWER_ONLY.
 const SAFER_LOWER_ONLY = ['enableRouting', 'routing'];
-// CB-R1 class (R14; CoalBoard 0a4163b is the exemplar): an UNKNOWN value -- not in the key's enum,
+// Unknown-value class (CoalBoard is the exemplar): an UNKNOWN value -- not in the key's enum,
 // or not even a string -- is neither clamped nor validated by "skip it": the shallow-merge result
 // was then the raw junk, so a cloned repo's junk beat a global off. Inside the clamp an unknown
 // value reads as ABSENT (a project's falls to the effective global, a global's to the schema
@@ -238,13 +245,13 @@ function enumLiteral(order, v) {
   return i === -1 ? null : order[i];
 }
 let _cfg;
-// What the walk resolved, kept for the SessionStart report (UMB-133 + UMB-174): the git
+// What the walk resolved, kept for the SessionStart report: the git
 // root, the candidate list, the index of the winning EXISTING candidate (-1 = none
 // exists), and each side's UNREADABLE reason (null = readable or absent).
 let _walk = null;
 function loadCfg() {
   if (_cfg !== undefined) return _cfg;
-  // CLAUDE_CONFIG_DIR (#6) redirects ~/.claude (portable / multi-account / CI); first entry if a comma-list.
+  // CLAUDE_CONFIG_DIR redirects ~/.claude (portable / multi-account / CI); first entry if a comma-list.
   const cfgDir = claudeBaseDir();
   const globalPath = path.join(cfgDir, '.coaltipple.json');
   const { cfg: global, reason: globalReason } = readCfgFile(globalPath);
@@ -255,7 +262,7 @@ function loadCfg() {
   const root = findGitRoot(process.cwd()); // idempotent: projectConfigCandidates(root) resolves the same root
   const candidates = projectConfigCandidates(root);
   // A candidate whose chain holds a link is skipped as if it did not exist (never read); the first contained, EXISTING candidate wins.
-  const hitIdx = candidates.findIndex((c) => containedPath(root, c) !== null && fs.existsSync(c));
+  const hitIdx = candidates.findIndex((c) => containedPath(root, c) !== null && candidateIsPresent(c));
   const projectPath = hitIdx === -1 ? null : candidates[hitIdx];
   const { cfg: project, reason: projectReason } = projectPath === null ? { cfg: null, reason: null } : readCfgFile(projectPath, root);
   _walk = { root, candidates, hitIdx, globalPath, globalReason, projectReason };
@@ -287,7 +294,7 @@ function loadCfg() {
 // so the nudge fires at most once per updateCheckDays (no re-nag). Sandbox-compliant
 // (Phoenix #10): only the global .claude dir is touched. CT has no gold-standard
 // rules, so there is no KIND 2 (rule-freshness) scan — KIND 1 only.
-// Namespace campaign (#69+#39 part 2): the stamp moved to <CLAUDE_CONFIG_DIR or
+// Namespace move, part 2: the stamp moved to <CLAUDE_CONFIG_DIR or
 // ~>/.claude/coal/coaltipple/update-check. A pre-campaign stamp at the OLD bare
 // location (.claude/.coaltipple-update-check) is still READ if the new one is
 // absent (so an existing user's throttle window isn't silently reset to "due"),
@@ -296,7 +303,7 @@ function loadCfg() {
 const UPDATE_STAMP = '.coaltipple-update-check';
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-// CLAUDE_CONFIG_DIR (#6 / #10) redirects the global .claude dir; first entry if a
+// CLAUDE_CONFIG_DIR redirects the global .claude dir; first entry if a
 // comma-list; a degenerate (empty / whitespace) value falls back to ~/.claude.
 function claudeBaseDir() {
   const c = process.env.CLAUDE_CONFIG_DIR;
@@ -322,9 +329,17 @@ function updateStampPath() {
 function oldUpdateStampPath() {
   return path.join(claudeBaseDir(), UPDATE_STAMP);
 }
+// A stamp is read through a non-blocking open and an fstat: a pipe, a device or a socket at the stamp's name is no stamp (a FIFO would wait for a writer, forever), and the next path is tried.
+function readStampFile(p) {
+  const fd = fs.openSync(p, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    if (!fs.fstatSync(fd).isFile()) return null;
+    return fs.readFileSync(fd, 'utf8').trim();
+  } finally { fs.closeSync(fd); }
+}
 function readUpdateStamp() {
   for (const p of [updateStampPath(), oldUpdateStampPath()]) {
-    try { return fs.readFileSync(p, 'utf8').trim(); } catch { /* try next */ }
+    try { const v = readStampFile(p); if (v !== null) return v; } catch { /* try next */ }
   }
   return null;
 }
@@ -336,7 +351,7 @@ function updateDue(stamp, today, days) {
   return d >= days;
 }
 // Crash-safe write: temp sibling then atomic rename, so a kill mid-write can never
-// leave a half-written (unparseable) stamp. T-29ar-7 (node/runtime.md section 5): the temp is a per-pid
+// leave a half-written (unparseable) stamp. Per node/runtime.md section 5, the temp is a per-pid
 // name opened 'wx', which refuses an existing entry and so never writes through a planted link; a refused
 // open writes nothing (Phoenix #4). Only a temp THIS call created is removed on a failure branch.
 function writeUpdateStamp(today) {
@@ -464,7 +479,7 @@ function routingOff(cfg) {
   return false;
 }
 
-// UMB-133 -- a project config the walk will NOT read must be NAMED, never silently walked
+// A project config the walk will NOT read must be NAMED, never silently walked
 // past (a fableConsent written to <gitroot>/.coaltipple.json sat dead for 14 days, and silence
 // read as "honoured"), and a config read from a LEGACY shape is told where to move.
 // SessionStart ONLY: this is session state, not turn state, so the per-prompt forcer never
@@ -481,7 +496,7 @@ function projectConfigNotices() {
     if (!_walk) return lines;
     const { root, candidates, hitIdx, globalPath, globalReason, projectReason } = _walk;
     const rel = (p) => path.relative(root, p).split(path.sep).join('/');
-    // UMB-174(b) -- the winning candidate EXISTS but could not be turned into a config
+    // The winning candidate EXISTS but could not be turned into a config
     // (malformed JSON / a directory / unreadable / not a JSON object): name it and the
     // reason, never silently treat it as "no config" the way an absent file correctly is.
     // Takes precedence over the LEGACY branch below: a file that failed to parse was not
@@ -491,7 +506,7 @@ function projectConfigNotices() {
     } else if (hitIdx >= AGENT_DIR_ORDER.length) { // the winner is one of the LEGACY shapes (they sit after the canonical dirs)
       lines.push(`[CoalTipple] LEGACY: ${rel(candidates[hitIdx])} is read as this project's config but is deprecated; canonical = ${CANON_REL} -- move it there.`);
     }
-    // CWK-135 (a), main's ruling 2026-09-24 (the open flock question B2-1 raised): the
+    // Ruling of 2026-09-24 (an open flock question): the
     // UNREADABLE line names the path of the TIER that failed. The PROJECT line above keeps the
     // verbatim flock string (canonical = .claude/coal/coaltipple.json); the GLOBAL line names
     // the global file's OWN path -- globalPath, the CLAUDE_CONFIG_DIR-aware path this hook
@@ -500,7 +515,7 @@ function projectConfigNotices() {
     if (globalReason) {
       lines.push(`[CoalTipple] UNREADABLE: ${globalPath} exists but is not a readable config (${globalReason}); it was skipped — canonical = ${globalPath}`);
     }
-    // 15b: a candidate the containment check REFUSED (the walk skipped it as if absent) is named, so a link
+    // A candidate the containment check REFUSED (the walk skipped it as if absent) is named, so a link
     // planted in a cloned repo is never silently walked past. Only a candidate that exists as an entry counts:
     // a path through a link with nothing behind it is the same as no file and stays silent.
     for (const c of candidates) {
@@ -547,8 +562,8 @@ function main() {
     const nonLatin = hasNonLatinScript(prompt);
     const nonEnglish = nonLatin ? ' Non-English prompt -- grade by MEANING and apply the sensitive-gate by intent; the English keyword flags will not fire.' : '';
     // Double-hook arbitration cue (CB<->CT coordination). CONDITIONAL ON WORDING, NOT ON AN
-    // INSTALL PROBE (main's ruling, r35a, R9 -- INSPECT C MEDIUM-3, scratchpad/r34/inspect-c-return.md
-    // SS5): the OLD text named "CoalBoard leads" / "-> CoalBoard" unconditionally, so a
+    // INSTALL PROBE (a ruling of 2026-09):
+    // the OLD text named "CoalBoard leads" / "-> CoalBoard" unconditionally, so a
     // CoalTipple-only user's agent was told an ABSENT plugin leads -- CoalBoard's own mirrored
     // cue has the identical defect the other way. Fixed by making the SENTENCE conditional on
     // PRESENCE the agent already knows (which hooks fired, which skills are listed) rather than
@@ -576,7 +591,7 @@ function main() {
   // disabled (routingOff / disableRouting:all both returned above). Its own off-switch
   // is updateMode:"off". The per-prompt forcer (UserPromptSubmit, above) is untouched.
   let out = contract(cfg);
-  for (const n of projectConfigNotices()) out += '\n' + n; // UMB-133: LEGACY hit / IGNORED non-candidates, SessionStart only
+  for (const n of projectConfigNotices()) out += '\n' + n; // LEGACY hit / IGNORED non-candidates, SessionStart only
   let updateMode = 'ask';
   let updateCheckDays = 14;
   if (cfg && typeof cfg.updateMode === 'string') {

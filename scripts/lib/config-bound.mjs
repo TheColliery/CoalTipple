@@ -47,12 +47,15 @@ function openChecked(file, root) {
     st = fs.statSync(file, { bigint: true });
   }
   if (st.isDirectory()) throw refuse('EISDIR', 'the config is a folder');
+  if (!st.isFile()) throw refuse('ENOTREG', 'the config is not a regular file (a pipe, a device or a socket is never read or waited on)'); // a FIFO's open would wait for a writer, forever
   // STATED LIMIT (T-82): a folder of the chain swapped for a link AFTER the walk above and BEFORE the lstat of the file is still read: the lstat, this open and the fstat then all
-  // agree on the outside file, so the compare below cannot see it. Node's fs offers no handle-relative walk on any platform (CoalLedger's measurement 29np; Linux's only close, /proc/self/fd,
+  // agree on the outside file, so the compare below cannot see it. Node's fs offers no handle-relative walk on any platform (a measurement of CoalLedger's; Linux's only close, /proc/self/fd,
   // is not taken), so this residual stays; it is not a later fix.
-  const fd = fs.openSync(file, 'r');
+  // O_NONBLOCK where the platform has it (POSIX; undefined on Windows, where no pipe sits at a file path): a FIFO swapped in after the lstat then opens at once, and the fstat below refuses it, instead of the open waiting for a writer.
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   try {
     const hs = fs.fstatSync(fd, { bigint: true });
+    if (!hs.isFile()) throw refuse('ENOTREG', 'the config is not a regular file (a pipe, a device or a socket is never read or waited on)');
     if (st.ino !== 0n && hs.ino !== 0n && (hs.dev !== st.dev || hs.ino !== st.ino)) throw refuse('ECHANGED', 'the config file is not the one that was checked (it changed between the check and the open)');
     return { fd, size: Number(hs.size) };
   } catch (e) {

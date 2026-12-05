@@ -71,6 +71,7 @@ const TESTS = [
   'scripts/lib/wave-run.test.mjs',
   'scripts/lib/test-suite.test.mjs',
   'scripts/lib/skill-offstate-first.test.mjs',
+  'scripts/lib/shipped-house-ids.test.mjs',
   'scripts/lib/evals-shape.test.mjs',
 ];
 
