@@ -26,11 +26,12 @@ import { spawn, spawnSync } from 'node:child_process';
 //    read in this room; the readings above are the other rooms'.
 //  - fileClockMs 450000 (29iw; 300000 at 29is, 240000 before, 3.6x the 66.4 s slowest): the wall clock of one file in a wave that shares the box; it ends a hang before the first test, which
 //    --test-timeout never reaches, without waiting for the whole-run deadline. It must stay above fileTimeoutMs (410 s) and under deadlineMs, so it moved; 450 s is 1.1x the per-file clock.
-//  - deadlineMs 500000 (29iw; 420000 before, 1.9x the 223.0 s serial total on the 2026-10-16 reading): it must stay above fileClockMs, so it moved. This room's own whole-run reading: macOS Node 22 test
-//    step 398 s at 459aa46 (job 134809803476), against the old 420 s; 500 s is 1.25x that step (scripts/lib/test-suite.test.mjs holds the 1.25x as a leg). With the 60 s backstop margin the runner
-//    is gone by 560 s, under the CI gate job's timeout-minutes (10, ci.yml; 40 s left for the job's checkout, setup and verify, which is why the deadline is not higher). The 2026-10-09 CI legs
+//  - deadlineMs 650000 (36n; 500000 at 29iw, 420000 before): it must stay above fileClockMs. This room's own whole-run readings: macOS Node 22 test step 398 s at 459aa46 (job 134809803476), and
+//    501 s at 32f710f (run 47461519706, job 145488042965), where the run was KILLED at the 500 s deadline with 3 files not run, so 501 s is a FLOOR under the true total (that leg ran the roster about
+//    serially: secret-gate.test.mjs 271.5 s, verify.test.mjs 95.5 s, wave-run.test.mjs 27.3 s). 650 s is 1.25x that reading (scripts/lib/test-suite.test.mjs holds the 1.25x as a leg). With the 60 s backstop
+//    margin the runner is gone by 710 s, under the CI gate job's timeout-minutes (15, ci.yml, held by a leg of the same test; about 190 s of the job left for checkout, setup and verify, which is why the deadline is not higher). The 2026-10-09 CI legs
 //    (run 37928363807 at 02b8c20, a 28-file roster) ran the suite in 49 to 86 s, long before the gate test grew.
-export const LIMITS = Object.freeze({ heapMb: 2048, fileTimeoutMs: 410000, fileClockMs: 450000, deadlineMs: 500000, backstopMarginMs: 60000 });
+export const LIMITS = Object.freeze({ heapMb: 2048, fileTimeoutMs: 410000, fileClockMs: 450000, deadlineMs: 650000, backstopMarginMs: 60000 });
 
 export function waveRunArgs(tests, limits = LIMITS) {
   return [
