@@ -49,6 +49,8 @@ const locksIn = (sb) => {
 const pendingOf = (sb) => { try { const r = JSON.parse(fs.readFileSync(recordPath(sb), 'utf8')); return Array.isArray(r.pending) ? r.pending : []; } catch { return []; } };
 const workDirs = (dest) => (fs.existsSync(dest) ? fs.readdirSync(dest).filter((n) => n.startsWith('.coaltipple-install-')) : []);
 
+// 44b (T-36m-4): the installer skips the repository-only eval set (DIST_SKIP), so the shipped files are the source folder minus it; this compared with the whole source, which encoded the bug.
+const shippedFiles = () => Object.fromEntries(Object.entries(hashFolder(SKILL_SRC)).filter(([k]) => !k.startsWith('evals/')));
 function hashFolder(dir) {
   const out = {};
   const walk = (abs, rel) => {
@@ -128,7 +130,7 @@ test('15. a lock whose holder is provably dead is recovered: the install runs, t
   plantLock(sb, dest, { pid: deadPid() });
   const r = run(sb, dest);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), hashFolder(SKILL_SRC), 'the skill is installed');
+  assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), shippedFiles(), 'the skill is installed');
   assert.deepEqual(locksIn(sb), [], 'the lock is gone');
   assert.deepEqual(pendingOf(sb), []);
 });
@@ -147,7 +149,7 @@ test('16. a dead run recorded work folder is recovered under a dead-holder lock:
   const r = run(sb, dest);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /restored the earlier install/);
-  assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), hashFolder(SKILL_SRC), 'the skill is installed');
+  assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), shippedFiles(), 'the skill is installed');
   assert.ok(!fs.existsSync(holder), 'the work folder is gone');
   assert.deepEqual(pendingOf(sb), [], 'pending is gone');
   assert.deepEqual(locksIn(sb), [], 'the lock is gone');
@@ -168,7 +170,7 @@ test(`17. ${ROUNDS} rounds of two installs started together on one fresh target:
     }
     assert.ok(results.some((x) => x.code === 0), `${label}: at least one run installed`);
     if (results.some((x) => x.code === 1)) refusalRounds++;
-    assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), hashFolder(SKILL_SRC), `${label}: the target holds exactly the shipped files`);
+    assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), shippedFiles(), `${label}: the target holds exactly the shipped files`);
     assert.deepEqual(workDirs(dest), [], `${label}: no work folder is left`);
     assert.deepEqual(pendingOf(sb), [], `${label}: no pending`);
     assert.deepEqual(locksIn(sb), [], `${label}: no lock file is left`);

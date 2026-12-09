@@ -34,6 +34,7 @@ const readRecord = (sb) => JSON.parse(fs.readFileSync(recordPath(sb), 'utf8'));
 const realDest = (dest) => fs.realpathSync.native(dest);
 
 // The sha256 of every file under `dir`, keyed by its path inside `dir` with forward slashes.
+const shippedFiles = () => Object.fromEntries(Object.entries(hashFolder(SKILL_SRC)).filter(([k]) => !k.startsWith('evals/')));
 function hashFolder(dir) {
   const out = {};
   const walk = (abs, rel) => {
@@ -49,8 +50,11 @@ function hashFolder(dir) {
   return out;
 }
 // A fresh copy of the shipped skill folder at `to`, the bytes an installer would write.
+// 44b (T-36m-4): the installer no longer copies the repository-only eval set (DIST_SKIP, lib/dist-skip.mjs), so "the shipped files" are the source folder minus it. These tests compared the
+// installed folder with the WHOLE source folder, which encoded the bug (an install that listed evals); the expectation is corrected here, in its own named step.
+const notShipped = (key) => key === 'evals' || key.startsWith('evals/');
 function copyShipped(to) {
-  fs.cpSync(SKILL_SRC, to, { recursive: true });
+  fs.cpSync(SKILL_SRC, to, { recursive: true, filter: (from) => !notShipped(path.relative(SKILL_SRC, from).split(path.sep).join('/')) });
   return to;
 }
 // Flip one byte of one file, so the folder's bytes are no longer the shipped ones.
@@ -235,7 +239,7 @@ test('9. a folder the user keeps named coaltipple.bak or coaltipple.new in the t
     assert.equal(r.status, 0, `${label}: ${r.stdout}${r.stderr}`);
     assert.deepEqual(hashFolder(bak), before.bak, `${label}: coaltipple.bak is byte-identical`);
     assert.deepEqual(hashFolder(neu), before.neu, `${label}: coaltipple.new is byte-identical`);
-    assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), hashFolder(SKILL_SRC), `${label}: the skill is installed`);
+    assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), shippedFiles(), `${label}: the skill is installed`);
   }
 });
 
@@ -262,7 +266,7 @@ test('11. an interrupted run that had moved the old install aside gets it back: 
   const r = run(sb, dest);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /restored the earlier install/, 'the run says it restored old/');
-  assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), hashFolder(SKILL_SRC), 'coaltipple is installed again');
+  assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), shippedFiles(), 'coaltipple is installed again');
   assert.ok(!fs.existsSync(holder), 'the work folder is gone');
   assert.ok(!pendingOf(sb).includes(holder), 'pending no longer names it');
 });
@@ -300,7 +304,7 @@ test('12. a recorded work-folder path the user filled with their own file is kep
   assert.equal(kept.length, 1, `exactly one [kept] line: ${kept.join(' | ')}`);
   assert.ok(kept[0].includes(WORK), 'the [kept] line names the folder');
   assert.equal(fs.readFileSync(notes, 'utf8'), 'my notes\n', 'the user file survives');
-  assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), hashFolder(SKILL_SRC), 'the skill itself is still installed');
+  assert.deepEqual(hashFolder(path.join(dest, 'coaltipple')), shippedFiles(), 'the skill itself is still installed');
 });
 
 test('13. a successful install leaves no work folder in the target and an empty or absent pending in the record', (t) => {

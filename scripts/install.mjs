@@ -17,7 +17,8 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { TARGETS, ACTUATING, detectPresentAgents } from './lib/targets.mjs';
-import { loadInstallRecord, saveInstallRecord, folderHashes, sameHashes } from './lib/install-record.mjs';
+import { loadInstallRecord, saveInstallRecord, folderHashes, sameHashes, recordFile, removeStrayRecordTemps } from './lib/install-record.mjs';
+import { isDistSkipped } from './lib/dist-skip.mjs';
 import { takeLock, holdsLock, releaseLock, lockPathFor, lockDir } from './lib/install-lock.mjs';
 import { readConfigBounded } from './lib/config-bound.mjs';
 import { physicalForCreate } from './lib/physical-path.mjs';
@@ -30,10 +31,13 @@ const conductorSrc = path.join(repo, 'hooks', 'coaltipple-conductor.js');
 const factoryCfg = path.join(repo, 'platform-configs', '.coaltipple.json');
 const claudeGlobalDir = path.join(os.homedir(), '.claude'); // the global skills dir's parent
 
+// 44b (T-36m-4): the repository-only paths (DIST_SKIP, lib/dist-skip.mjs) are never copied, and shippedHashes() leaves the same ones out, so the two cannot disagree.
+const distSkipped = (abs) => isDistSkipped(path.relative(repo, abs));
 function cpDir(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   for (const e of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, e.name);
+    if (distSkipped(s)) continue;
     const d = path.join(dest, e.name);
     if (e.isDirectory()) cpDir(s, d);
     else fs.copyFileSync(s, d);
@@ -81,7 +85,7 @@ function containedDirWhy(p, dest) {
 }
 
 let shippedMemo;
-function shippedHashes() { if (shippedMemo === undefined) shippedMemo = folderHashes(skillSrc); return shippedMemo; }
+function shippedHashes() { if (shippedMemo === undefined) shippedMemo = folderHashes(skillSrc, distSkipped); return shippedMemo; }
 
 function pluginVersion() {
   try { return JSON.parse(readConfigBounded(path.join(repo, '.claude-plugin', 'plugin.json'))).version; } catch { return 'unknown'; }
@@ -193,40 +197,53 @@ function assertHeld() {
 // (newer) is left alone and reads as ok with nothing written, as before. A holder whose target lock was taken over throws LockLost before anything is taken.
 const RECORD_LOCK_NAME = 'record.lock';
 const RECORD_LOCK_WAIT_MS = 10000;
-function updateRecord(mutate) {
-  assertHeld();
-  const home = os.homedir();
-  const lockPath = path.join(lockDir(home), RECORD_LOCK_NAME);
+// Takes `lockPath`, waiting up to RECORD_LOCK_WAIT_MS. { ok: true, token } | { ok: false, kind: 'held', busy } | { ok: false, kind: 'unusable', error }.
+// `waitBusy` false (the target lock) returns 'held' at the first live holder; true (the short-held record lock) waits for it. Windows answers EPERM, EBUSY or EACCES to an
+// exclusive create while another run's delete of the same lock is still pending: that is "held", not a failure, and it waits in BOTH directions (44b, T-36m-2, F-4).
+function takeLockBounded(lockPath, waitBusy) {
   const cell = new Int32Array(new SharedArrayBuffer(4));
   const started = Date.now();
-  let got;
   for (;;) {
+    let got;
     try { got = takeLock(lockPath); }
     catch (e) {
-      // Windows answers EPERM, EBUSY or EACCES to an exclusive create while another run's delete of the same lock is still pending: that is "held", not a failure
       const transient = e && ['EPERM', 'EBUSY', 'EACCES'].includes(e.code);
-      if (!transient) return { ok: false, kind: 'unusable', lockPath, error: e };
+      if (!transient) return { ok: false, kind: 'unusable', error: e };
       if (Date.now() - started > RECORD_LOCK_WAIT_MS) {
         // 36m F-3: past the bound this is NOT a held lock, it is a permission error that never cleared (a read-only folder, an ACL): say so
-        return { ok: false, kind: 'unusable', lockPath, error: new Error(`${e.code}: creating ${lockPath} kept failing for ${RECORD_LOCK_WAIT_MS / 1000} s. That is a permission error, not another run holding the lock`) };
+        return { ok: false, kind: 'unusable', error: new Error(`${e.code}: creating ${lockPath} kept failing for ${RECORD_LOCK_WAIT_MS / 1000} s. That is a permission error, not another run holding the lock`) };
       }
       Atomics.wait(cell, 0, 0, 25);
       continue;
     }
-    if (got.ok) break;
-    if (Date.now() - started > RECORD_LOCK_WAIT_MS) {
-      const who = got.busy.pid === null ? 'an unknown process' : `process ${got.busy.pid}`;
-      return { ok: false, kind: 'held', lockPath, who, error: new Error(`the record lock ${lockPath} is held by ${who}; the record was not changed. It is released on its own after 30 minutes, or you can delete that file if no install is running`) };
-    }
+    if (got.ok) return got;
+    if (!waitBusy || Date.now() - started > RECORD_LOCK_WAIT_MS) return { ok: false, kind: 'held', busy: got.busy };
     Atomics.wait(cell, 0, 0, 25); // a record write takes milliseconds: a bounded wait, never forever
   }
+}
+function updateRecord(mutate) {
+  assertHeld();
+  const home = os.homedir();
+  const lockPath = path.join(lockDir(home), RECORD_LOCK_NAME);
+  const got = takeLockBounded(lockPath, true);
+  if (!got.ok) {
+    if (got.kind === 'unusable') return { ok: false, kind: 'unusable', lockPath, error: got.error };
+    const who = got.busy.pid === null ? 'an unknown process' : `process ${got.busy.pid}`;
+    return { ok: false, kind: 'held', lockPath, who, error: new Error(`the record lock ${lockPath} is held by ${who}; the record was not changed. It is released on its own after 30 minutes, or you can delete that file if no install is running`) };
+  }
   try {
+    testPause('record-locked'); // 44b: the record lock is held and nothing is read yet
+    assertHeld(); // T-36p-2: the wait above can be long; a holder whose target lock was taken over meanwhile must not save
+    removeStrayRecordTemps(home); // N-1: a temp left by a killed run; only the exact name shape of a dead pid
     const loaded = loadInstallRecord(home);
     if (loaded.state === 'newer') return { ok: true, changed: false };
+    // T-36m-1: a record that is THERE and cannot be used is never replaced by a fresh one (that drops every other target's entry and every pending work folder)
+    if (loaded.state === 'unusable') return { ok: false, kind: 'record', lockPath, file: recordFile(home), error: new Error(`the install record ${recordFile(home)} exists but cannot be read`) };
     if (mutate(loaded.record) === false) return { ok: true, changed: false };
+    assertHeld(); // T-36p-2: again just before the save
     saveInstallRecord(home, loaded.record);
     return { ok: true, changed: true };
-  } catch (e) { return { ok: false, error: e }; }
+  } catch (e) { if (e instanceof LockLost) throw e; return { ok: false, error: e }; }
   finally {
     try { releaseLock(lockPath, got.token); }
     catch (e) { console.warn(`  [warn] could not release the record lock ${lockPath}: ${e.message}`); process.exitCode = 1; }
@@ -234,13 +251,17 @@ function updateRecord(mutate) {
 }
 // Runs fn under the lock for `dest`. 'busy' when another run holds it (nothing was changed) or when the lock was taken over mid-run; 'ok' otherwise.
 // A target that cannot be resolved takes no lock and runs as before; a lock folder that cannot be written warns and runs unlocked.
-function withTargetLock(dest, fn) {
+function withTargetLock(dest, fn, what = 'install') {
   let destReal;
   try { destReal = fs.realpathSync.native(dest); } catch { fn(); return 'ok'; }
   const lockPath = lockPathFor(os.homedir(), destReal);
-  let got;
-  try { got = takeLock(lockPath); }
-  catch (e) { console.warn(`  [warn] could not take the install lock ${lockPath}: ${e.message}. Continuing without it.`); process.exitCode = 1; fn(); return 'ok'; }
+  // 44b (T-36m-2, F-4): a lock that cannot be taken refuses the run, in BOTH directions; there is no unlocked run. A Windows transient waits (takeLockBounded).
+  const got = takeLockBounded(lockPath, false);
+  if (!got.ok && got.kind === 'unusable') {
+    console.error(`  [refused] the install lock folder ${path.dirname(lockPath)} cannot be used (${got.error.message}), so this ${what} of ${dest} was refused before it changed anything. Make that path a folder you can write (a file or a read-only folder is in the way), then run the command again.`);
+    process.exitCode = 1;
+    return 'busy';
+  }
   if (!got.ok) {
     const who = got.busy.pid === null ? 'unknown process' : `process ${got.busy.pid}`;
     if (got.busy.unreadable) {
@@ -298,6 +319,7 @@ function addPending(holder) {
 }
 // 36m (F-1, F-2): the text when the FIRST record write of an install cannot take the record lock and the install is refused before the swap.
 function lockRefusal(dest, r) {
+  if (r.kind === 'record') return `  [refused] the install record ${r.file} exists but CoalTipple cannot read it (it is empty, damaged, a link or too large), so this install of ${dest} was refused before it changed anything: writing a new record over it would forget every other target. Move that file aside (a new record is then started and any folder CoalTipple cannot prove it wrote is kept), then run the command again.`;
   if (r.kind === 'held') return `  [busy] another CoalTipple run holds the install record lock ${r.lockPath} (${r.who}), so this install of ${dest} was refused before it changed anything. Wait for that run to finish, then run the command again. If no install is running, the lock is released on its own after 30 minutes, or you can delete the file ${r.lockPath}.`;
   return `  [refused] the install lock folder ${path.dirname(r.lockPath)} cannot be used (${r.error.message}), so this install of ${dest} was refused before it changed anything. Make that path a folder you can write (a file or a read-only folder is in the way), then run the command again.`;
 }
@@ -364,8 +386,8 @@ function makeWorkFolder(dest, tr) {
     const holder = path.join(destReal, WORK_PREFIX + randomBytes(8).toString('hex'));
     const add = tr.state !== 'newer' ? addPending(holder) : null;
     // the record lock could not be taken: refuse BEFORE the swap (no work folder exists yet), never land an install its own uninstall would refuse
-    if (add !== null && !add.ok && (add.kind === 'held' || add.kind === 'unusable')) return { refused: add };
-    const recorded = add !== null && add.ok;
+    if (add !== null && !add.ok && (add.kind === 'held' || add.kind === 'unusable' || add.kind === 'record')) return { refused: add };
+    const recorded = add !== null && add.ok && add.changed; // T-36p-3: ok with nothing changed (a record that turned newer inside updateRecord) holds no pending entry to restore from
     try { fs.mkdirSync(holder); return { holder, recorded }; }
     catch (e) {
       if (recorded) dropPending(holder);
@@ -378,7 +400,7 @@ function makeWorkFolder(dest, tr) {
 // 29gj: the dest exists before the lock is taken (the lock is keyed by its real path); the whole install runs under it.
 function installSkill(dest) {
   fs.mkdirSync(dest, { recursive: true });
-  return withTargetLock(dest, () => installSkillLocked(dest));
+  return withTargetLock(dest, () => installSkillLocked(dest), 'install');
 }
 function installSkillLocked(dest) {
   const to = path.join(dest, 'coaltipple');
@@ -589,7 +611,7 @@ function pathTargetRoot(dest) {
 // 29ah: the folder goes only on a verdict that proves it ours (a record, or an empty folder); a byte match never authorizes a delete.
 // Afterwards this target's record drops `coaltipple` once the folder is gone, and the entry once it names nothing. A newer record is untouched.
 function uninstall(dest) {
-  return withTargetLock(dest, () => uninstallLocked(dest));
+  return withTargetLock(dest, () => uninstallLocked(dest), 'uninstall');
 }
 function uninstallLocked(dest) {
   const tr = targetRecord(dest);

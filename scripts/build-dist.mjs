@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main.mjs';
+import { DIST_SKIP, isDistSkipped } from './lib/dist-skip.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(repo, 'plugin');
@@ -28,10 +29,9 @@ export const DIST_ITEMS = [
   'commands',
 ];
 
-// Exact repository-relative paths under a DIST_ITEM that stay out of plugin/ (never a glob, so a shipped file cannot be hidden by
-// one). The eval set is repository-only: SkillEvaluator reads the checkout, not the plugin cache (BB-642, UMB4-126).
-export const DIST_SKIP = [path.join('skills', 'coaltipple', 'evals')];
-const isSkipped = (rel) => DIST_SKIP.some((s) => rel === s || rel.startsWith(s + path.sep));
+// Exact repository-relative paths under a DIST_ITEM that stay out of plugin/ live in lib/dist-skip.mjs (one home, shared with the file-copy installer, 44b).
+export { DIST_SKIP };
+const isSkipped = isDistSkipped;
 
 // TEXT_EXTS grounded in what actually ships: every extension found under
 // DIST_ITEMS today (skills/*.md, hooks/*.js — CJS per node/runtime.md §3,

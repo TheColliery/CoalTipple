@@ -35,6 +35,8 @@ const lockFilePath = (sb, dest) => lockPathFor(sb.home, fs.realpathSync.native(d
 const workDirs = (dest) => fs.readdirSync(dest).filter((n) => n.startsWith('.coaltipple-install-'));
 
 // Every file's hash and every folder, keyed by path under `dir`.
+// 44b (T-36m-4): the installer skips the repository-only eval set (DIST_SKIP), so the shipped tree is the source minus it; this compared with the whole source, which encoded the bug.
+const shippedTree = () => Object.fromEntries(Object.entries(tree(SKILL_SRC)).filter(([k]) => k !== 'evals/' && !k.startsWith('evals/')));
 function tree(dir) {
   const out = {};
   const walk = (abs, rel) => {
@@ -97,7 +99,7 @@ test('T1. a run whose lock is taken over before the swap stops: the target, the 
   const r = await paused.done;
   assert.notEqual(r.code, 0, `(d) a non-zero exit: ${r.out}${r.err}`);
   assert.deepEqual(tree(dest), snapshot, '(a) the target is the snapshot: nothing more written or deleted in it');
-  assert.deepEqual(tree(path.join(dest, 'coaltipple')), tree(SKILL_SRC), '(a) coaltipple is the earlier install');
+  assert.deepEqual(tree(path.join(dest, 'coaltipple')), shippedTree(), '(a) coaltipple is the earlier install');
   assert.equal(workDirs(dest).length, 2, '(a) the stopped run kept its own work folder beside the planted one');
   assert.equal(fs.readFileSync(taken.lockFile, 'utf8'), taken.lockBytes, '(b) the foreign lock is byte for byte what it was');
   assert.equal(fs.readFileSync(path.join(taken.planted, 'new', 'x.txt'), 'utf8'), 'the new holder\'s file\n', '(b) the planted work folder is untouched');
@@ -119,7 +121,7 @@ test('T2. a run whose lock is taken over between a pending read and its write st
   const r = await paused.done;
   assert.notEqual(r.code, 0, `(d) a non-zero exit: ${r.out}${r.err}`);
   assert.deepEqual(tree(dest), snapshot, '(a) the target is the snapshot');
-  assert.deepEqual(tree(path.join(dest, 'coaltipple')), tree(SKILL_SRC), '(a) the install the run had already swapped in is the shipped one');
+  assert.deepEqual(tree(path.join(dest, 'coaltipple')), shippedTree(), '(a) the install the run had already swapped in is the shipped one');
   assert.deepEqual(workDirs(dest), [PLANTED], '(a) only the planted folder is in the target');
   assert.equal(fs.readFileSync(taken.lockFile, 'utf8'), taken.lockBytes, '(b) the foreign lock is untouched');
   assert.equal(fs.readFileSync(path.join(taken.planted, 'new', 'x.txt'), 'utf8'), 'the new holder\'s file\n', '(b) the planted folder is untouched');

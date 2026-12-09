@@ -82,18 +82,18 @@ test('loadInstallRecord control: an unswapped record is read (state ok, its own 
 });
 
 for (const leg of ['inside', 'outside']) {
-  test(`loadInstallRecord ${leg}: a record name that turns into a link at the identity lstat reads as NONE, never the link target (simulated link)`, (t) => {
+  test(`loadInstallRecord ${leg}: a record name that turns into a link at the identity lstat reads as UNUSABLE, never the link target (simulated link)`, (t) => {
     const root = makeRoot(t);
     const L = legHome(root, leg);
     const s = seamLink(L, false);
     let got;
     try { got = outcome(L.home); } finally { s.undo(); }
     assert.equal(s.fired, true, 'the swap fired: the loader took its identity with a bigint lstat of the record name');
-    assert.deepEqual(got, { state: 'none', marker: undefined }, `the link target must not be read; got ${JSON.stringify(got)}`);
+    assert.deepEqual(got, { state: 'unusable', marker: undefined }, `the link target must not be read; got ${JSON.stringify(got)}`);
   });
 }
 
-test('loadInstallRecord REAL link: a record name swapped for a file symlink at the identity lstat reads as NONE, never the target', (t) => {
+test('loadInstallRecord REAL link: a record name swapped for a file symlink at the identity lstat reads as UNUSABLE, never the target', (t) => {
   const root = makeRoot(t);
   if (!canFileSymlink(root)) { t.skip('file symlinks cannot be made here (EPERM on Windows without Developer Mode)'); return; }
   const L = legHome(root, 'real');
@@ -101,7 +101,7 @@ test('loadInstallRecord REAL link: a record name swapped for a file symlink at t
   let got;
   try { got = outcome(L.home); } finally { s.undo(); }
   assert.equal(s.fired, true, 'the swap fired');
-  assert.deepEqual(got, { state: 'none', marker: undefined });
+  assert.deepEqual(got, { state: 'unusable', marker: undefined });
 });
 
 // ---------- folderHashes ----------
