@@ -250,7 +250,7 @@ function updateRecord(mutate) {
   }
 }
 // Runs fn under the lock for `dest`. 'busy' when another run holds it (nothing was changed) or when the lock was taken over mid-run; 'ok' otherwise.
-// A target that cannot be resolved takes no lock and runs as before; a lock folder that cannot be written warns and runs unlocked.
+// A target that cannot be resolved takes no lock and runs as before (there is nothing there to protect). A lock that cannot be taken refuses the run and changes nothing: there is no unlocked run (44b, T-36m-2).
 function withTargetLock(dest, fn, what = 'install') {
   let destReal;
   try { destReal = fs.realpathSync.native(dest); } catch { fn(); return 'ok'; }
