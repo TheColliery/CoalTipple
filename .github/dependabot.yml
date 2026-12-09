@@ -16,7 +16,10 @@ updates:
     # a "participating" event, delivered at any watch level). Human still merges.
     assignees:
       - HetCreep
-    # ONE weekly PR for every action bump, whatever its size. Two PRs that touch the same
+    # ONE weekly PR for every action version update, whatever its size. A security update is not in the group and not in
+    # the Thursday slot (applies-to defaults to version updates), and it opens only after Dependabot raises an alert.
+    # GitHub raises no alert for an action pinned to a commit SHA, as every action in this skeleton is, so none opens for them.
+    # Two version-update PRs that touch the same
     # workflow file race: the first merges, the second is then behind main and GitHub
     # refuses its auto-merge (GITHUB_TOKEN may not write workflow content outside its own
     # diff). Any second group re-opens that race, so there is one. A group holding a major
