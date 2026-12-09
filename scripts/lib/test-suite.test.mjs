@@ -58,7 +58,7 @@ test('test-suite: the limits are finite, the roster follows the double dash, and
 const CI_NODE22_WORST_FILE_READING_MS = 224900;
 const CLOCK_HEADROOM = 1.8; // the readings span 152 to 225 s between legs and runs and a Windows run was cut above 240 s, so the clock sits well over the worst reading; the same 1.8x the old serial sizing held, and about what CoalBoard, CoalLedger, CoalGob and CoalWash set (400 to 420 s)
 const CI_NODE22_WHOLE_RUN_STEP_MS = 501000;
-const RUN_HEADROOM = 1.25; // the whole-run deadline holds this room's own measured step with 25%; the CI gate job (10 minutes) caps it, since the deadline plus the backstop margin must end before the job does
+const RUN_HEADROOM = 1.25; // the whole-run deadline holds this room's own measured step with 25%; the CI gate job (15 minutes, its ci.yml timeout-minutes) caps it, since the deadline plus the backstop margin must end before the job does
 
 test('test-suite: the per-file test clock holds the worst file reading on CI Node 22 with headroom (29iw)', () => {
   assert.ok(LIMITS.fileTimeoutMs >= CI_NODE22_WORST_FILE_READING_MS * CLOCK_HEADROOM, 'fileTimeoutMs ' + LIMITS.fileTimeoutMs + ' < ' + CI_NODE22_WORST_FILE_READING_MS * CLOCK_HEADROOM);

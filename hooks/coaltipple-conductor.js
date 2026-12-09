@@ -185,7 +185,7 @@ function openChecked(file, root) {
   }
 }
 // </identity-read-shared: openChecked>
-// A project candidate counts as present only when it is a regular file or a link (a link is refused at the read, silently): a folder, a FIFO, a device or a socket at a candidate name is skipped as if absent, so the walk goes on to the next candidate and nothing is ever opened that could wait for a writer. lstat does not block.
+// A project candidate counts as present when it is a regular file, a link or a folder (a link is refused at the read, silently; a folder reads as no config). A FIFO, a device or a socket at a candidate name is skipped as if absent, so the walk goes on to the next candidate and nothing is ever opened that could wait for a writer. lstat does not block.
 function candidateIsPresent(c) {
   try { const s = fs.lstatSync(c); return s.isSymbolicLink() || s.isFile() || s.isDirectory(); } catch { return false; }
 }
@@ -255,8 +255,9 @@ function loadCfg() {
   const cfgDir = claudeBaseDir();
   const globalPath = path.join(cfgDir, '.coaltipple.json');
   const { cfg: global, reason: globalReason } = readCfgFile(globalPath);
-  // First EXISTING candidate wins (matches config-load.mjs's projectConfigPath
-  // exactly) -- an existing-but-corrupt file still stops the walk there and
+  // First EXISTING candidate wins. config-load.mjs's projectConfigPath stops at the
+  // first name that exists, a FIFO, device or socket included; this hook skips those
+  // (candidateIsPresent above), so the two differ on them. -- an existing-but-corrupt file still stops the walk there and
   // contributes nothing (readCfgFile's cfg is null), it does NOT fall through to
   // a lower-priority candidate's real content.
   const root = findGitRoot(process.cwd()); // idempotent: projectConfigCandidates(root) resolves the same root
