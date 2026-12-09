@@ -2,6 +2,20 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.21] - 2026-12-09
+
+the installer fails safe on an unreadable record and an unusable lock
+
+### Fixed
+- **An unreadable install record is no longer replaced (T-36m-1).** An install record that is empty, damaged, a link or a folder, or over 1 MiB was read as "no record" and then rewritten, which dropped every other target's entry and every pending work folder. Now an install refuses before anything changes, and an uninstall keeps the folder and exits 1.
+- **An install or uninstall no longer continues without its lock (T-36m-2, F-4).** A per-target lock that cannot be taken refuses the run; the run used to continue without it. A Windows refusal of the lock (EPERM, EBUSY or EACCES) is retried for up to 10 seconds before the run refuses.
+- **The per-target install lock is checked again after the record lock is taken and again just before the record is saved (T-36p-2), and a record entry counts as recorded only when it was written (T-36p-3).**
+- **A file-copy install no longer copies `skills/coaltipple/evals/` (T-36m-4).** The folder proof leaves it out too, as the plugin dist does.
+- **A stray record temp file from an interrupted save is removed (N-1).**
+- **A file in the skill folder swapped for a named pipe while its hashes are taken no longer hangs the run.** The hash walk opens each file without waiting for a writer and refuses anything that is not a regular file.
+- **Docs.** README and SECURITY state the new refusals and two stated limits: an interrupted earlier install of the same target is still put back first (T-36m-3), and a record write that fails after the swap leaves the new folder recorded with its old hashes until it is removed or moved aside (T-36p-1).
+- **Comments.** The conductor's candidate walk comment now says what the hook skips and what `config-load.mjs` does instead. The gate-job minutes comment in `scripts/lib/test-suite.test.mjs` reads 15.
+
 ## [1.8.20] - 2026-12-05
 
 the hook no longer stalls on a named pipe at a config path
