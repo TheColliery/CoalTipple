@@ -78,6 +78,22 @@ test('S2. a lock folder that is a FILE refuses an uninstall too: the skill folde
   noStack(r.stderr);
 });
 
+test('S2b. an uninstall over an unusable record keeps the folder AND says why: the record exists but cannot be read, move it aside (44h: F-A)', (t) => {
+  const sb = sandbox(t);
+  const d1 = sb.target('skills');
+  assert.equal(run(sb, d1).status, 0);
+  const bytes = '{"stateSchema":1,"targets":{ TRUNCATED';
+  fs.writeFileSync(recordPath(sb), bytes);
+  const r = run(sb, '--uninstall', d1);
+  assert.notEqual(r.status, 0, `the exit code stays non-zero: ${r.stdout}${r.stderr}`);
+  assert.equal(fs.existsSync(path.join(d1, 'coaltipple', 'SKILL.md')), true, 'the skill folder is still there');
+  assert.equal(fs.readFileSync(recordPath(sb), 'utf8'), bytes, 'the record is byte for byte what it was');
+  assert.match(r.stderr, /install-record\.json/, 'the message names the record file');
+  assert.match(r.stderr, /exists but CoalTipple cannot read it/, 'the message says the record exists and cannot be read');
+  assert.match(r.stderr, /Move that file aside/, 'the message names the next step');
+  noStack(r.stderr);
+});
+
 // ---------- S3 ----------
 function withFsPatch(t, name, wrap) {
   const orig = fs[name];

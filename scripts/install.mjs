@@ -619,8 +619,12 @@ function uninstallLocked(dest) {
   const v = ownership(dest, tr.entry, 'delete');
   let refusal = v.owned ? null : v.reason;
   if (refusal === null && v.via !== 'absent') { const why = containedDirWhy(to, dest); if (why) refusal = `it could not be removed safely (${why})`; }
-  if (refusal !== null) { console.warn(keepMessage(to, refusal)); process.exitCode = 1; }
-  else if (v.via !== 'absent') {
+  if (refusal !== null) {
+    console.warn(keepMessage(to, refusal));
+    // 44h (F-A): the folder is kept because the record could not vouch for it; when the record is THERE and unreadable, say so and name the step (the install refusal's cause and next step)
+    if (tr.state === 'unusable') console.warn(`  [refused] the install record ${recordFile(os.homedir())} exists but CoalTipple cannot read it (it is empty, damaged, a link or too large), so this uninstall could not prove the folder is CoalTipple's and kept it. Move that file aside (a new record is then started and any folder CoalTipple cannot prove it wrote is kept), then run the command again.`);
+    process.exitCode = 1;
+  } else if (v.via !== 'absent') {
     assertHeld();
     try { fs.rmSync(to, { recursive: true, force: true }); console.log(`  removed skill from ${dest}`); }
     catch (e) { console.warn(keepMessage(to, `it could not be removed safely (${e.message})`)); process.exitCode = 1; }
