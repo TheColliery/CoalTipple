@@ -2,6 +2,20 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.23] - 2026-12-11
+
+a kept folder names the unreadable record as its cause
+
+### Fixed
+- **A kept folder names the unreadable install record as its cause (T-46a-1).** When an install record exists but cannot be read, a `[kept]` line for a folder beside it said the record does not name the folder. That is false: nothing shows whose folder it is. The line now names the record and says what to do; the same message is printed on install and uninstall, once. Only the message changed: no exit code, no keep and no seed changed. Test: `scripts/lib/install-refused-seed.test.mjs`. Changed in `scripts/install.mjs`.
+
+### Docs
+- The install section names the `claude` target as the one exception: it installs into `~/.claude/skills` and seeds the global settings, whatever folder the command is run from. The commands that act on a project (`configure.mjs --project`, `install.mjs --reset`, `install.mjs --uninstall`) take the clone's path and are run from the project.
+- SECURITY.md's scan command gains `--no-llm`, the form the scan of record was run with, and a note on `uvx --python 3.13`. The scan of record is now v1.8.22.
+
+### Correction to 1.8.22 (T-46a2-1)
+- The 1.8.22 entry said the install section names `scripts/lib/classify.mjs`. The introduction names it; the install section does not.
+
 ## [1.8.22] - 2026-12-10
 
 a refused install seeds nothing
