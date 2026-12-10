@@ -42,6 +42,7 @@ const TESTS = [
   'scripts/lib/install-takeover.test.mjs',
   'scripts/lib/install-record-race.test.mjs',
   'scripts/lib/install-record-safety.test.mjs',
+  'scripts/lib/install-refused-seed.test.mjs',
   'scripts/lib/jsonc.test.mjs',
   'scripts/lib/jsonc-linear.test.mjs',
   'scripts/lib/grade-task.test.mjs',

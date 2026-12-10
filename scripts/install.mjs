@@ -249,11 +249,11 @@ function updateRecord(mutate) {
     catch (e) { console.warn(`  [warn] could not release the record lock ${lockPath}: ${e.message}`); process.exitCode = 1; }
   }
 }
-// Runs fn under the lock for `dest`. 'busy' when another run holds it (nothing was changed) or when the lock was taken over mid-run; 'ok' otherwise.
+// Runs fn under the lock for `dest`. 'busy' when another run holds it (nothing was changed) or when the lock was taken over mid-run; else what fn returned ('refused': it installed nothing and the CLI seeds nothing), 'ok' when fn returned nothing.
 // A target that cannot be resolved takes no lock and runs as before (there is nothing there to protect). A lock that cannot be taken refuses the run and changes nothing: there is no unlocked run (44b, T-36m-2).
 function withTargetLock(dest, fn, what = 'install') {
   let destReal;
-  try { destReal = fs.realpathSync.native(dest); } catch { fn(); return 'ok'; }
+  try { destReal = fs.realpathSync.native(dest); } catch { return fn() ?? 'ok'; }
   const lockPath = lockPathFor(os.homedir(), destReal);
   // 44b (T-36m-2, F-4): a lock that cannot be taken refuses the run, in BOTH directions; there is no unlocked run. A Windows transient waits (takeLockBounded).
   const got = takeLockBounded(lockPath, false);
@@ -274,7 +274,7 @@ function withTargetLock(dest, fn, what = 'install') {
   }
   held = { lockPath, token: got.token, lost: false };
   let result = 'ok';
-  try { fn(); }
+  try { result = fn() ?? result; }
   catch (e) {
     if (!(e instanceof LockLost)) throw e;
     console.error(`  [busy] the install lock on ${dest} was taken over by another run while this one was working, so this run stopped. Any work folder it made is recorded and a later run sweeps it. Run the command again.`);
@@ -420,8 +420,8 @@ function installSkillLocked(dest) {
   // Divergence from CoalMine 3.25.1: one work folder per run, named by randomBytes, instead of pid-marked siblings; the record's `pending` is what
   // lets a later run prove the folder was ours.
   const work = makeWorkFolder(dest, tr);
-  if (work !== null && work.refused) { console.error(lockRefusal(dest, work.refused)); process.exitCode = 1; return; }
-  if (work === null) { console.warn(`  [warn] could not make a work folder under ${dest}: five names were all taken. Nothing was installed.`); process.exitCode = 1; return; }
+  if (work !== null && work.refused) { console.error(lockRefusal(dest, work.refused)); process.exitCode = 1; return 'refused'; }
+  if (work === null) { console.warn(`  [warn] could not make a work folder under ${dest}: five names were all taken. Nothing was installed.`); process.exitCode = 1; return 'refused'; }
   const staging = path.join(work.holder, 'new');
   const backup = path.join(work.holder, 'old');
   let installed = false;
@@ -704,9 +704,9 @@ if (key === 'all') {
   }
   console.log(`\nCoalTipple 'all' — detected: ${present.join(', ')}${absent.length ? `  ·  skipped: ${absent.join(', ')}` : ''}`);
   const seen = new Set();
-  let busyAny = false;
-  for (const a of present) { const d = TARGETS[a]; if (!seen.has(d)) { seen.add(d); if (installSkill(d) === 'busy') busyAny = true; } }
-  if (busyAny) process.exit(1); // a target was busy: nothing was changed there, and the seeding below is not run
+  let notDone = false;
+  for (const a of present) { const d = TARGETS[a]; if (!seen.has(d)) { seen.add(d); if (installSkill(d) !== 'ok') notDone = true; } }
+  if (notDone) process.exit(1); // a target was busy or refused: nothing was installed there, and the seeding below is not run
   console.log('\nSeeding shared ranking + project files...');
   seedGlobalRanking();
   seedProjectFiles();
@@ -745,7 +745,7 @@ if (key in TARGETS && !ACTUATING.has(key)) {
 }
 
 console.log(`\nInstalling CoalTipple -> ${dest}`);
-if (installSkill(dest) === 'busy') process.exit(1); // nothing was changed: the seeding below is not run
+if (installSkill(dest) !== 'ok') process.exit(1); // busy or refused: the seeding below is not run
 // GLOBAL install (claude / --global / a ~/.claude dest) seeds the GLOBAL config +
 // shared ranking — no project file. A NAMED-AGENT install seeds project files at the
 // invoker's cwd (its skills dir is under cwd). A bare PATH install seeds them at the
