@@ -2,6 +2,16 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.22] - 2026-12-10
+
+a refused install seeds nothing
+
+### Fixed
+- **A refused install no longer seeds anything (T-45a3-2).** An install refused because its install record, its record lock or its lock folder could not be used, or because none of five work-folder names was free, returned as if it had succeeded. The installer then wrote the shared ranking, the project settings and the project's conductor copy after saying nothing had changed. Since 1.8.19 (the record lock) and 1.8.21 (the unreadable record) a refused install still ran the seeding. Now a refused install exits 1 before any seeding, and `scripts/install.mjs all` also stops before seeding when a target was busy or refused. An install that keeps a folder it cannot prove it wrote still seeds, by design. Test: `scripts/lib/install-refused-seed.test.mjs`, registered in `scripts/test.mjs`. Changed in `scripts/install.mjs`.
+- **Correction to 1.8.21.** The 1.8.21 entry said an install refuses before anything changes. In 1.8.21 the skill folder and the install record were left alone, but the seeding still ran. 1.8.22 stops it.
+- **Correction to 1.8.21 (T-45a3-1).** The 1.8.21 entry said an uninstall over an unreadable record keeps the folder. It keeps a non-empty one and exits 1; an empty one is removed as before. No uninstall code changed in this release.
+- **Docs.** README and SECURITY say a refused install seeds nothing. The install section now gives the clone command, names `scripts/lib/classify.mjs`, runs the installer under `node`, and says a clone follows `main`, not a release tag.
+
 ## [1.8.21] - 2026-12-09
 
 the installer fails safe on an unreadable record and an unusable lock
