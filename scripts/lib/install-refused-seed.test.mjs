@@ -114,6 +114,31 @@ fs.realpathSync.native = (p, ...a) => { if (armed && String(p) === process.env.C
   assertNothingSeeded(sb, r);
 });
 
+test('a folder kept beside an UNREADABLE record names that record as the cause, once, on install and uninstall (47a: T-46a-1)', (t) => {
+  const sb = sandbox(t);
+  put(path.join(sb.dest, 'coaltipple', 'mine.txt'), 'my own file\n');
+  put(sb.record, TRUNCATED);
+  for (const args of [[sb.dest], ['--uninstall', sb.dest]]) {
+    const r = run(sb, args);
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /\[kept\]/);
+    assert.ok(r.stderr.includes(sb.record), `the record path is named: ${r.stderr}`);
+    assert.equal(r.stderr.split('cannot read it').length - 1, 1, `the cause is said once: ${r.stderr}`);
+    assert.match(r.stderr, /Move that file aside/);
+    assert.ok(!r.stderr.includes('does not name'), `nobody read the record: ${r.stderr}`);
+  }
+  for (const f of [sb.ranking, sb.settings, sb.conductor]) assert.equal(fs.existsSync(f), true, `${path.basename(f)} is seeded on the keep path`);
+});
+
+test('a READABLE record that does not name a kept folder keeps its words (47a)', (t) => {
+  const sb = sandbox(t);
+  assert.equal(run(sb, [path.join(sb.proj, 'other', 'skills')]).status, 0);
+  put(path.join(sb.dest, 'coaltipple', 'mine.txt'), 'my own file\n');
+  const r = run(sb, [sb.dest]);
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /because the record does not name it, and its contents are not the shipped files\./);
+});
+
 test('KEEP path: a folder CoalTipple cannot prove it wrote is kept, exits 1, and the run STILL SEEDS (by design)', (t) => {
   const sb = sandbox(t);
   const mine = path.join(sb.dest, 'coaltipple', 'mine.txt');

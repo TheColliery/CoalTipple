@@ -109,7 +109,8 @@ function targetRecord(dest) {
 
 // The verdict for `<dest>/coaltipple`: { owned: true, via } or { owned: false, reason }. `entry` is this target's record entry, or
 // undefined when the target has none. `purpose` is 'install' or 'delete': a byte match authorizes an install only, never a delete.
-function ownership(dest, entry, purpose) {
+// `recordState` is the record's load state: an 'unusable' record was never read, so no reason may say what it does or does not name (47a, T-46a-1).
+function ownership(dest, entry, purpose, recordState) {
   const p = path.join(dest, SKILL);
   let st;
   try { st = fs.lstatSync(p); }
@@ -124,11 +125,11 @@ function ownership(dest, entry, purpose) {
   if (entry && Object.hasOwn(entry.skills, SKILL)) {
     return sameHashes(have, entry.skills[SKILL]) ? { owned: true, via: 'record' } : { owned: false, reason: 'its contents differ from what CoalTipple recorded' };
   }
-  if (!entry && sameHashes(have, shippedHashes())) {
-    if (purpose === 'install') return { owned: true, via: 'adopt' };
-    // identical bytes do not show whose copy this is, so they never authorize a delete
-    return { owned: false, reason: 'the record does not name it, and identical bytes do not show whose copy it is' };
-  }
+  const shipped = !entry && sameHashes(have, shippedHashes());
+  if (shipped && purpose === 'install') return { owned: true, via: 'adopt' };
+  if (recordState === 'unusable') return { owned: false, reason: `the install record ${recordFile(os.homedir())} exists but CoalTipple cannot read it (it is empty, damaged, a link or too large), so nothing shows whose folder this is. Move that file aside (a new record is then started and any folder CoalTipple cannot prove it wrote is kept), then run the command again` };
+  // identical bytes do not show whose copy this is, so they never authorize a delete
+  if (shipped) return { owned: false, reason: 'the record does not name it, and identical bytes do not show whose copy it is' };
   return { owned: false, reason: 'the record does not name it, and its contents are not the shipped files' };
 }
 
@@ -409,7 +410,7 @@ function installSkillLocked(dest) {
   // 29gi: an earlier run's work folder is swept first, because it may hold the old install that must come back before the verdict reads `to`.
   sweepWorkFolders(dest, tr);
   // 29ah: the verdict comes next. A folder CoalTipple cannot prove it wrote is kept, named, and left alone; the run exits 1 and no other step is skipped.
-  const v = ownership(dest, tr.entry, 'install');
+  const v = ownership(dest, tr.entry, 'install', tr.state);
   let refusal = v.owned ? null : v.reason;
   if (refusal === null && v.via !== 'absent') { const why = containedDirWhy(to, dest); if (why) refusal = `it could not be removed safely (${why})`; }
   if (refusal !== null) { console.warn(keepMessage(to, refusal)); process.exitCode = 1; recordInstall(dest, false, tr); return; }
@@ -616,13 +617,11 @@ function uninstall(dest) {
 function uninstallLocked(dest) {
   const tr = targetRecord(dest);
   const to = path.join(dest, SKILL);
-  const v = ownership(dest, tr.entry, 'delete');
+  const v = ownership(dest, tr.entry, 'delete', tr.state);
   let refusal = v.owned ? null : v.reason;
   if (refusal === null && v.via !== 'absent') { const why = containedDirWhy(to, dest); if (why) refusal = `it could not be removed safely (${why})`; }
   if (refusal !== null) {
     console.warn(keepMessage(to, refusal));
-    // 44h (F-A): the folder is kept because the record could not vouch for it; when the record is THERE and unreadable, say so and name the step (the install refusal's cause and next step)
-    if (tr.state === 'unusable') console.warn(`  [refused] the install record ${recordFile(os.homedir())} exists but CoalTipple cannot read it (it is empty, damaged, a link or too large), so this uninstall could not prove the folder is CoalTipple's and kept it. Move that file aside (a new record is then started and any folder CoalTipple cannot prove it wrote is kept), then run the command again.`);
     process.exitCode = 1;
   } else if (v.via !== 'absent') {
     assertHeld();
