@@ -75,6 +75,7 @@ const TESTS = [
   'scripts/lib/skill-offstate-first.test.mjs',
   'scripts/lib/shipped-house-ids.test.mjs',
   'scripts/lib/evals-shape.test.mjs',
+  'scripts/lib/keyword-doc-sync.test.mjs',
 ];
 
 async function main() {

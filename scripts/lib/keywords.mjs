@@ -26,7 +26,7 @@ export const KEYWORD_GROUPS = {
   // (5); security/coding are sensitive (4). crypto/security/coding also never-down.
   'concurrency': { grade: 5, words: ['concurrency', 'mutex', 'mutexes', 'race condition', 'race-condition', 'deadlock', 'deadlocks', 'thread-saf*', 'atomic'] },
   'crypto':      { grade: 5, sensitive: true, words: ['crypto', 'cryptograph*', 'timing attack', 'timing-attack', 'constant-time', 'constant time', 'timing-safe', 'side-channel', 'encrypt*', 'decrypt*'] },
-  'security':    { grade: 4, sensitive: true, words: ['oauth', 'authenticat*', 'authoriz*', 'auth bypass', 'auth-bypass', 'sql injection', 'sql-injection', 'access control', 'access-control', 'permission*', 'secret', 'secrets', 'token', 'tokens', 'password', 'passwords', 'session', 'sessions'] },
+  'security':    { grade: 4, sensitive: true, words: ['auth', 'security', 'oauth', 'authenticat*', 'authoriz*', 'auth bypass', 'auth-bypass', 'sql injection', 'sql-injection', 'access control', 'access-control', 'permission*', 'secret', 'secrets', 'token', 'tokens', 'password', 'passwords', 'session', 'sessions'] },
   'coding':      { grade: 4, sensitive: true, words: ['migrat*', 'schema change', 'schema-change', 'payment', 'payments', 'billing', 'rate limit', 'rate-limit', 'optimize query'] },
 
   // Audit / review — finding REAL issues needs capability; a cheap tier returns a
@@ -65,7 +65,9 @@ export const EXCLUDE = ['node_modules', '.git', 'dist', 'vendor', 'build', '.nex
 // code-audit-report.md). A form matches only when no word character or hyphen sits before it, and none sits after it except a sentence-ending dot (a dot before a word
 // character is a filename). The older hyphenated entries (timing-attack, constant-time, timing-safe, side-channel, thread-saf*) are NOT in this set: they keep the plain
 // whole-word match, because narrowing a crypto flag is not this change's business. grade.mjs matches with this set; the conductor gets it as the generated HOT_GUARDED list.
+// Bare `auth` and `security` take the same own-word guard: without it `security-review.md` and `x-security-token` raised the hint.
 export const HYPHEN_FORMS = new Set([
+  'auth', 'security',
   'race-condition', 'auth-bypass', 'sql-injection', 'access-control', 'schema-change', 'rate-limit',
   'bug-scan', 'security-audit', 'security-review', 'vulnerability-scan', 'code-audit',
 ]);
