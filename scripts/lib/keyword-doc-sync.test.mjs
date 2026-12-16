@@ -54,3 +54,9 @@ test('longer words that only start like a bare keyword are not flagged', () => {
     assert.equal(hintOf(prompt), null, w);
   }
 });
+
+test('auth and security are flagged inside a hyphenated name or a file name too (56t1: H-1)', () => {
+  const prompts = ['fix the auth-flow', 'harden auth-middleware', 'edit auth.js', 'add basic-auth to the proxy', 'a security-sensitive change', 'set the content-security-policy header'];
+  assert.deepEqual(prompts.filter((p) => !(grade({ prompt: p }).sensitive === true && grade({ prompt: p }).grade >= 4)), [], 'the grader');
+  assert.deepEqual(prompts.filter((p) => !hintOf(p)), [], 'the conductor');
+});

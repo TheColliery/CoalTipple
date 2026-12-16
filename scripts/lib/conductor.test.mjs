@@ -793,7 +793,7 @@ test('UserPromptSubmit: the hyphenated spelling of a multi-word hot keyword grad
 test('UserPromptSubmit: a hyphenated hot form inside an identifier, a filename or a header name fires no grade hint (LOW-3)', () => {
   const tmp = mk();
   try {
-    for (const prompt of ['read the x-rate-limit-reset header and log it', 'set the Access-Control-Allow-Origin header for the dev server', 'fix the typo in code-audit-report.md', 'open security-review.md', 'see src/bug-scan-notes.txt']) {
+    for (const prompt of ['read the x-rate-limit-reset header and log it', 'set the Access-Control-Allow-Origin header for the dev server', 'fix the typo in code-audit-report.md', 'open vulnerability-scan.md', 'see src/bug-scan-notes.txt']) {
       const r = run({ hook_event_name: 'UserPromptSubmit', prompt }, tmp);
       assert.equal(r.status, 0, prompt);
       assert.doesNotMatch(r.stdout, /grade [45]/, `${prompt}: a hyphenated hot form inside a longer name must not fire\n${r.stdout}`);

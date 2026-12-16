@@ -65,9 +65,7 @@ export const EXCLUDE = ['node_modules', '.git', 'dist', 'vendor', 'build', '.nex
 // code-audit-report.md). A form matches only when no word character or hyphen sits before it, and none sits after it except a sentence-ending dot (a dot before a word
 // character is a filename). The older hyphenated entries (timing-attack, constant-time, timing-safe, side-channel, thread-saf*) are NOT in this set: they keep the plain
 // whole-word match, because narrowing a crypto flag is not this change's business. grade.mjs matches with this set; the conductor gets it as the generated HOT_GUARDED list.
-// Bare `auth` and `security` take the same own-word guard: without it `security-review.md` and `x-security-token` raised the hint.
 export const HYPHEN_FORMS = new Set([
-  'auth', 'security',
   'race-condition', 'auth-bypass', 'sql-injection', 'access-control', 'schema-change', 'rate-limit',
   'bug-scan', 'security-audit', 'security-review', 'vulnerability-scan', 'code-audit',
 ]);
