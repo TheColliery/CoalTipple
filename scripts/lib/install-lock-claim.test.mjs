@@ -19,6 +19,7 @@ const DEAD = 2147483646; // the planted holder's pid; only this one is reported 
 function tmp(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-claim-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, '.git')); // the project walk stops here, even with the temp folder inside a git tree (56t1: L-4)
   return dir;
 }
 const owner = (pid, token) => JSON.stringify({ pid, host: os.hostname(), token, startedAt: new Date().toISOString() }) + '\n';
@@ -140,4 +141,21 @@ test('a run whose RECORD lock is taken over before it saves does not rewrite the
   assert.equal(fs.readFileSync(lock, 'utf8'), foreign, 'the foreign lock is untouched');
   assert.match(text, /\[busy\].*record lock/, 'the refusal says the record lock is held');
   assert.equal(fs.existsSync(path.join(d2, 'coaltipple')), false, 'nothing was swapped in');
+});
+
+test('a fresh empty lock that replaced the judged one is left alone (56t1: L-2)', (t) => {
+  const file = path.join(tmp(t), 'record.lock');
+  fs.writeFileSync(file, '');
+  const old = new Date(Date.now() - LOCK_STALE_MS - 60000);
+  fs.utimesSync(file, old, old);
+  const open = fs.openSync;
+  t.after(() => { fs.openSync = open; });
+  let swapped = false;
+  fs.openSync = (p, ...a) => { // as the claim is created: the old lock goes, a new one is still being written
+    if (!swapped && a[0] === 'wx' && String(p).includes('.claim-')) { swapped = true; fs.unlinkSync(file); fs.writeFileSync(file, ''); }
+    return open(p, ...a);
+  };
+  assert.equal(takeLock(file, { token: 'mine' }).ok, false);
+  assert.equal(swapped, true, 'the takeover reached its claim');
+  assert.equal(fs.readFileSync(file, 'utf8'), '', 'the fresh lock is still there, untouched');
 });

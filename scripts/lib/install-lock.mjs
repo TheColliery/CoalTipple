@@ -6,7 +6,7 @@
 //
 // A stale lock is removed under a CLAIM, `<lock>.claim-<16 hex of the judged bytes>`, itself taken with takeLock (so a dead claimant's claim goes stale by the
 // same rules). Under the claim the lock is read again and removed only when it still holds the judged bytes and still judges stale, so a racer that judged the
-// old lock late finds a fresh one and leaves it. Past CLAIM_DEPTH claims on claims the removal goes on unclaimed, so leftover claims never wedge a lock.
+// old lock late finds a fresh one and leaves it. A claim on a dead claim goes one level deeper; each level needs another dead claim file on disk, so it ends.
 // Left over: an over-age owner that is still alive can lose its lock; a run killed inside a takeover leaves a claim file behind.
 //
 // A lock that is already there is judged, never assumed:
@@ -25,7 +25,6 @@ import { readConfigBounded } from './config-bound.mjs';
 import { recordDir } from './install-record.mjs';
 
 export const LOCK_STALE_MS = 30 * 60 * 1000;
-const CLAIM_DEPTH = 3; // a fourth level needs three runs killed inside three nested takeovers
 const BOM = String.fromCharCode(0xfeff);
 
 export function lockDir(home = os.homedir()) { return path.join(recordDir(home), 'locks'); }
@@ -79,27 +78,23 @@ function defaults(deps = {}) {
 }
 
 // Removes the stale lock `judged`, under a claim on those bytes. null when done (or it was no longer that lock); else the claim's busy answer.
-function removeStale(lockPath, judged, depsIn, deps, depth) {
-  let claim = null;
-  if (depth < CLAIM_DEPTH) {
-    const file = `${lockPath}.claim-${createHash('sha256').update(judged.raw).digest('hex').slice(0, 16)}`;
-    const got = takeLock(file, depsIn, depth + 1);
-    if (!got.ok) return got;
-    claim = { file, token: got.token };
-  }
+function removeStale(lockPath, judged, depsIn, deps) {
+  const file = `${lockPath}.claim-${createHash('sha256').update(judged.raw).digest('hex').slice(0, 16)}`;
+  const got = takeLock(file, depsIn);
+  if (!got.ok) return got;
   try {
     // judge() again: an empty lock file has the same bytes whether it is the old one or a fresh one still being written
     const again = readLock(lockPath);
     if (again !== null && again.raw === judged.raw && judge(again, deps) === 'stale') { try { fs.unlinkSync(lockPath); } catch { /* gone already */ } }
   } finally {
-    if (claim !== null) { try { releaseLock(claim.file, claim.token); } catch { /* a claim left behind goes stale like any lock */ } }
+    try { releaseLock(file, got.token); } catch { /* a claim left behind goes stale like any lock */ }
   }
   return null;
 }
 
 // Takes the lock. { ok: true, token } or { ok: false, busy: { pid, startedAt } } (pid and startedAt are null when the lock could not be read).
 // Throws for anything that is not "the lock is held": the caller decides what an unwritable lock folder means.
-export function takeLock(lockPath, depsIn, depth = 0) {
+export function takeLock(lockPath, depsIn) {
   const deps = defaults(depsIn);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   const body = () => JSON.stringify({ pid: deps.pid, host: deps.host, token: deps.token, startedAt: new Date(deps.now()).toISOString() }) + '\n';
@@ -112,7 +107,7 @@ export function takeLock(lockPath, depsIn, depth = 0) {
       const cur = readLock(lockPath);
       if (cur === null) continue; // it vanished between the create and the read: take it again
       if (removedStale || judge(cur, deps) === 'live') return { ok: false, busy: { pid: cur.info ? cur.info.pid : null, startedAt: cur.info ? cur.info.startedAt : null, unreadable: cur.unreadable === true } };
-      const busy = removeStale(lockPath, cur, depsIn, deps, depth);
+      const busy = removeStale(lockPath, cur, depsIn, deps);
       if (busy !== null) return busy;
       removedStale = true;
       continue;

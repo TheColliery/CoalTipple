@@ -234,3 +234,15 @@ test('a config that grows past the bound after the size check reads as too large
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /too large/);
 });
+
+test('a read that comes back short is continued to the end of the file (56t1: L-2)', (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-short-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'c.json');
+  const text = String.fromCharCode(0x0e01).repeat(500); // 3 bytes each, so a 7-byte read cuts characters
+  fs.writeFileSync(file, text);
+  const read = fs.readSync;
+  t.after(() => { fs.readSync = read; });
+  fs.readSync = (fd, buf, offset, length, position) => read(fd, buf, offset, Math.min(length, 7), position);
+  assert.equal(readConfigBounded(file), text);
+});
