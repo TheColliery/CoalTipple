@@ -204,3 +204,33 @@ test('green: the conductor hook on an unswapped config reads it (exit 0)', (t) =
   const reads = marks(c).filter((x) => x.read).map((x) => x.read);
   assert.ok(reads.some((x) => x.includes('INSIDE')), `the project config is read; got: ${reads.join(' | ')}`);
 });
+
+// 56t1 (T-55t1-3): the size is checked before the read, so a file that grows in between must still be refused at the bound.
+const MAX = 1024 * 1024;
+const atBound = (head) => head + ' '.repeat(MAX - head.length);
+
+test('a config that grows past the bound after the size check is refused (lib)', (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-grow-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'c.json');
+  fs.writeFileSync(file, atBound('{}'));
+  const orig = fs.fstatSync;
+  fs.fstatSync = (...a) => { const st = orig(...a); fs.appendFileSync(file, '    '); return st; };
+  t.after(() => { fs.fstatSync = orig; });
+  assert.throws(() => readConfigBounded(file), { code: 'ECONFIGSIZE' });
+});
+
+test('a config that grows past the bound after the size check reads as too large (conductor)', (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-grow-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '.claude', '.coaltipple.json');
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.mkdirSync(path.join(dir, 'home'));
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, atBound('{"mode":"off"}'));
+  const preload = path.join(dir, 'grow.cjs');
+  fs.writeFileSync(preload, `const fs = require('fs'); const orig = fs.fstatSync; fs.fstatSync = (...a) => { const st = orig(...a); fs.appendFileSync(${JSON.stringify(file)}, '    '); return st; };`);
+  const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--require', preload, CONDUCTOR], { input: JSON.stringify({ hook_event_name: 'SessionStart' }), cwd: dir, env: sandboxEnv(path.join(dir, 'home')), encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /too large/);
+});

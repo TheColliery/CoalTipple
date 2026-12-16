@@ -184,6 +184,13 @@ function openChecked(file, root) {
     throw e;
   }
 }
+// Reads an already-opened config, never past the bound: the size was checked before this read, and the file can grow in between. null = over the bound.
+function readBounded(fd) {
+  const buf = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+  let n = 0;
+  for (let got = 1; got > 0 && n < buf.length; n += got) got = fs.readSync(fd, buf, n, buf.length - n, null);
+  return n > MAX_CONFIG_BYTES ? null : buf.toString('utf8', 0, n);
+}
 // </identity-read-shared: openChecked>
 // A project candidate counts as present when it is a regular file, a link or a folder (a link is refused at the read, silently; a folder reads as no config). A FIFO, a device or a socket at a candidate name is skipped as if absent, so the walk goes on to the next candidate and nothing is ever opened that could wait for a writer. lstat does not block.
 function candidateIsPresent(c) {
@@ -195,7 +202,8 @@ function readCfgFile(file, root) {
     const { fd, size } = openChecked(file, root);
     try {
       if (size > MAX_CONFIG_BYTES) return { cfg: null, reason: 'too large' };
-      content = fs.readFileSync(fd, 'utf8');
+      content = readBounded(fd);
+      if (content === null) return { cfg: null, reason: 'too large' };
     } finally { fs.closeSync(fd); }
   } catch (e) {
     if (e.code === 'ENOENT') return { cfg: null, reason: null }; // absent -- nothing to report

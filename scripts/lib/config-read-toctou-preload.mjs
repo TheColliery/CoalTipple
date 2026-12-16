@@ -43,6 +43,14 @@ fs.openSync = function tcOpen(p, flags, ...rest) {
   return realOpen(p, flags, ...rest);
 };
 
+// The config readers read with readSync (a bounded read, 56t1), so both read calls are watched.
+const realReadSync = fs.readSync;
+fs.readSync = function tcReadSync(fd, buf, offset, ...rest) {
+  const n = realReadSync(fd, buf, offset, ...rest);
+  if (n > 0 && watched.has(fd)) note({ read: buf.toString('utf8', offset, offset + Math.min(n, 120)) });
+  return n;
+};
+
 fs.readFileSync = function tcRead(f, ...rest) {
   const out = realRead(f, ...rest);
   if (typeof f === 'number' && watched.has(f)) note({ read: String(out).slice(0, 120) });

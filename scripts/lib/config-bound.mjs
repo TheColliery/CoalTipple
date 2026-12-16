@@ -63,6 +63,13 @@ function openChecked(file, root) {
     throw e;
   }
 }
+// Reads an already-opened config, never past the bound: the size was checked before this read, and the file can grow in between. null = over the bound.
+function readBounded(fd) {
+  const buf = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+  let n = 0;
+  for (let got = 1; got > 0 && n < buf.length; n += got) got = fs.readSync(fd, buf, n, buf.length - n, null);
+  return n > MAX_CONFIG_BYTES ? null : buf.toString('utf8', 0, n);
+}
 // </identity-read-shared: openChecked>
 
 export function readConfigBounded(file, root) {
@@ -73,7 +80,13 @@ export function readConfigBounded(file, root) {
       e.code = 'ECONFIGSIZE';
       throw e;
     }
-    return fs.readFileSync(fd, 'utf8');
+    const text = readBounded(fd);
+    if (text === null) {
+      const e = new Error(`config is larger than ${MAX_CONFIG_BYTES} bytes (it grew while being read): ${file}`);
+      e.code = 'ECONFIGSIZE';
+      throw e;
+    }
+    return text;
   } finally {
     fs.closeSync(fd);
   }
