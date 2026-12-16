@@ -20,6 +20,12 @@ const FN_END = '\n}\n';
 const BOUND_LINE = 'const MAX_CONFIG_BYTES = 1024 * 1024;';
 const BOUND_LINE_SRC = 'export const MAX_CONFIG_BYTES = 1024 * 1024;';
 
+// The bound is compared as a whole line, and only one declaration may exist: the right text inside a comment is not the bound.
+function boundLineOk(text, line) {
+  const decls = text.match(/^[ \t]*(?:export )?const MAX_CONFIG_BYTES\b.*$/gm) || [];
+  return decls.length === 1 && decls[0].trim() === line;
+}
+
 function stripFn(text) {
   const a = text.indexOf(FN_START);
   if (a === -1) return null;
@@ -41,10 +47,10 @@ export function checkJsoncSync(repo) {
     else if (got !== want) out.push(`${rel}: JSONC strip function DIVERGED from ${JSONC_SYNC_FILES[0]}`);
   }
   const bound = read(BOUND_FILES[0]);
-  if (bound !== null && !bound.includes(BOUND_LINE_SRC)) out.push(`${BOUND_FILES[0]}: the MAX_CONFIG_BYTES line (${BOUND_LINE_SRC}) was not found`);
+  if (bound !== null && !boundLineOk(bound, BOUND_LINE_SRC)) out.push(`${BOUND_FILES[0]}: the MAX_CONFIG_BYTES line (${BOUND_LINE_SRC}) was not found`);
   for (const rel of BOUND_FILES.slice(1)) {
     const text = read(rel);
-    if (text !== null && !text.includes(BOUND_LINE)) out.push(`${rel}: MAX_CONFIG_BYTES line (${BOUND_LINE}) DIVERGED from ${BOUND_FILES[0]}`);
+    if (text !== null && !boundLineOk(text, BOUND_LINE)) out.push(`${rel}: MAX_CONFIG_BYTES line (${BOUND_LINE}) DIVERGED from ${BOUND_FILES[0]}`);
   }
   return out;
 }

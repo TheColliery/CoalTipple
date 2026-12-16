@@ -299,4 +299,7 @@ test('the JSONC copies are byte-equal on the repo and the guard names a copy tha
   const cbody = fs.readFileSync(conductor, 'utf8');
   fs.writeFileSync(conductor, cbody.replace('const MAX_CONFIG_BYTES = 1024 * 1024;', 'const MAX_CONFIG_BYTES = 1024 * 1025;'));
   assert.ok(checkJsoncSync(tmp).some((f) => f.includes('MAX_CONFIG_BYTES') && f.includes('coaltipple-conductor.js')), 'a drifted byte bound is named');
+  // 56t1 (T-55t1-4): the right text in a comment beside a looser bound is not the bound
+  fs.writeFileSync(conductor, cbody.replace('const MAX_CONFIG_BYTES = 1024 * 1024;', 'const MAX_CONFIG_BYTES = 64 * 1024 * 1024; // was: const MAX_CONFIG_BYTES = 1024 * 1024;'));
+  assert.ok(checkJsoncSync(tmp).some((f) => f.includes('MAX_CONFIG_BYTES') && f.includes('coaltipple-conductor.js')), 'a looser bound behind a comment is named');
 });
