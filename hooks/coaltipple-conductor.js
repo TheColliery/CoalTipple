@@ -449,7 +449,7 @@ function hasNonLatinScript(prompt) {
 const LANG_NAME = { th: 'Thai', en: 'English', ja: 'Japanese', zh: 'Chinese', es: 'Spanish' };
 function langLine(cfg) {
   const l = cfg && typeof cfg.language === 'string' ? cfg.language.toLowerCase() : 'auto';
-  const who = LANG_NAME[l] || "the user's language";
+  const who = (Object.hasOwn(LANG_NAME, l) && LANG_NAME[l]) || "the user's language";
   return `- Respond to the user in ${who}: translate prose only — NEVER translate technical terms (commands, paths, identifiers, config keys, tier/effort/grade/model names, severity labels); code and config stay verbatim.`;
 }
 function contract(cfg) {

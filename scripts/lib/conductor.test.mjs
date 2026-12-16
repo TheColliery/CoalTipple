@@ -921,3 +921,16 @@ test('36q: a FIFO at the GLOBAL config and a FIFO at the update stamp are never 
   assert.ok(makeFifo(stamp), 'a FIFO at the update stamp');
   assertReturned(sessionBounded(dir, home), 'update stamp');
 });
+
+test('a language that only names an inherited property reads as the default (56t1: T-55t1-5)', () => {
+  for (const language of ['constructor', '__proto__']) {
+    const tmp = mk();
+    try {
+      fs.mkdirSync(path.join(tmp, '.git'));
+      fs.mkdirSync(path.join(tmp, '.claude'));
+      fs.writeFileSync(path.join(tmp, '.claude', '.coaltipple.json'), JSON.stringify({ language }));
+      const r = run({ hook_event_name: 'SessionStart' }, tmp);
+      assert.match(r.stdout, /Respond to the user in the user's language/, language);
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
+});
