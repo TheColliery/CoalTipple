@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sandboxEnv } from './test-env.mjs';
 import { lockPathFor, lockDir } from './install-lock.mjs';
-import { folderHashes, removeStrayRecordTemps, recordDir } from './install-record.mjs';
+import { folderHashes, sameHashes, removeStrayRecordTemps, recordDir } from './install-record.mjs';
 import { DIST_SKIP as SHARED_SKIP } from './dist-skip.mjs';
 import { DIST_SKIP as BUILD_SKIP } from '../build-dist.mjs';
 
@@ -214,4 +214,13 @@ test('S6. a run whose target lock is taken over WHILE it holds the record lock s
   assert.equal(fs.readFileSync(lockPathFor(sb.home, d2), 'utf8'), foreign, 'the foreign lock is untouched');
   assert.match(err, /\[busy\].*taken over/, 'the taken-over [busy] line');
   noStack(err);
+});
+
+test('a file named __proto__ is part of the folder proof (56t1: T-55t1-6)', (t) => {
+  const dir = oneFileDir(t);
+  const without = folderHashes(dir);
+  fs.writeFileSync(path.join(dir, '__proto__'), 'planted\n');
+  const withIt = folderHashes(dir);
+  assert.equal(Object.hasOwn(withIt, '__proto__'), true, 'the file has its own key');
+  assert.equal(sameHashes(withIt, without), false, 'a folder edited by adding it is not the same folder');
 });

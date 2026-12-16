@@ -80,7 +80,7 @@ const MAX_FILE_BYTES = BigInt(MAX_CONFIG_BYTES);
 // a non-file, an empty sub-folder, a file over the bound, or cannot be read: a folder with any of those is proven by nothing.
 // `skip(absPath)` (optional) leaves a path out of the proof: the installer passes DIST_SKIP so the copy and the hashes name the same files.
 export function folderHashes(dir, skip) {
-  const out = {};
+  const out = Object.create(null); // a file named __proto__ must get its own key (56t1: T-55t1-6)
   const fail = () => { throw new Error('refused'); };
   const walk = (abs, rel) => {
     const entries = fs.readdirSync(abs);
@@ -111,7 +111,7 @@ export function folderHashes(dir, skip) {
       out[key] = createHash('sha256').update(bytes).digest('hex');
     }
   };
-  try { walk(dir, ''); return out; } catch { return null; }
+  try { walk(dir, ''); return { ...out }; } catch { return null; }
 }
 
 // Two hash maps name exactly the same files with exactly the same hashes.
