@@ -38,6 +38,7 @@ const TESTS = [
   'scripts/lib/physical-path.test.mjs',
   'scripts/lib/install-ownership.test.mjs',
   'scripts/lib/install-lock.test.mjs',
+  'scripts/lib/install-lock-claim.test.mjs',
   'scripts/lib/install-race.test.mjs',
   'scripts/lib/install-takeover.test.mjs',
   'scripts/lib/install-record-race.test.mjs',

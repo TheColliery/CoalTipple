@@ -242,6 +242,7 @@ function updateRecord(mutate) {
     if (loaded.state === 'unusable') return { ok: false, kind: 'record', lockPath, file: recordFile(home), error: new Error(`the install record ${recordFile(home)} exists but cannot be read`) };
     if (mutate(loaded.record) === false) return { ok: true, changed: false };
     assertHeld(); // T-36p-2: again just before the save
+    if (!holdsLock(lockPath, got.token)) return { ok: false, kind: 'held', lockPath, who: 'another run that took it over', error: new Error(`the record lock ${lockPath} was taken over; the record was not changed`) }; // T-55t1-2: the record lock's own token too
     saveInstallRecord(home, loaded.record);
     return { ok: true, changed: true };
   } catch (e) { if (e instanceof LockLost) throw e; return { ok: false, error: e }; }
