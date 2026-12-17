@@ -229,7 +229,8 @@ test('a config that grows past the bound after the size check reads as too large
   fs.mkdirSync(path.dirname(file));
   fs.writeFileSync(file, atBound('{"mode":"off"}'));
   const preload = path.join(dir, 'grow.cjs');
-  fs.writeFileSync(preload, `const fs = require('fs'); const orig = fs.fstatSync; fs.fstatSync = (...a) => { const st = orig(...a); fs.appendFileSync(${JSON.stringify(file)}, '    '); return st; };`);
+  // a constant source (no path spliced into code): the preload finds the config from its own folder. The size is read FIRST, then the file grows.
+  fs.writeFileSync(preload, "const fs = require('fs'); const path = require('path'); const orig = fs.fstatSync; fs.fstatSync = (...a) => { const st = orig(...a); fs.appendFileSync(path.join(__dirname, '.claude', '.coaltipple.json'), '    '); return st; };");
   const r = spawnSync(process.execPath, ['--max-old-space-size=512', '--require', preload, CONDUCTOR], { input: JSON.stringify({ hook_event_name: 'SessionStart' }), cwd: dir, env: sandboxEnv(path.join(dir, 'home')), encoding: 'utf8', timeout: 30000 });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /too large/);

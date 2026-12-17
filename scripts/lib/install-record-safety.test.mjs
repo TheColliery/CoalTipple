@@ -129,17 +129,20 @@ test('S3c. folderHashes: a FIFO that passes the lstat and is opened never blocks
   if (!mkfifoCan(fifo)) { t.skip('mkfifo cannot run here (it runs on POSIX CI)'); return; }
   const real = path.join(dir, 'real.txt');
   fs.writeFileSync(real, 'x');
+  // a constant source: the paths arrive as arguments after the script (process.argv), never spliced into code
   const script = [
     'import fs from "node:fs";',
-    `const { folderHashes } = await import(${JSON.stringify(pathToFileURL(path.join(REPO, 'scripts', 'lib', 'install-record.mjs')).href)});`,
+    'const [, moduleUrl, real, dir] = process.argv;',
+    'const { folderHashes } = await import(moduleUrl);',
     'const lst = fs.lstatSync;',
-    `const realStat = lst(${JSON.stringify(real)}, { bigint: true });`,
+    'const realStat = lst(real, { bigint: true });',
     // the swap window: the name read as a regular file at the lstat, a FIFO at the open
-    `fs.lstatSync = (p, o) => (String(p).endsWith("pipe") ? realStat : lst(p, o));`,
-    `const out = folderHashes(${JSON.stringify(dir)});`,
+    'fs.lstatSync = (p, o) => (String(p).endsWith("pipe") ? realStat : lst(p, o));',
+    'const out = folderHashes(dir);',
     'process.stdout.write(out === null ? "NULL" : "HASHED");',
   ].join('\n');
-  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
+  const moduleUrl = pathToFileURL(path.join(REPO, 'scripts', 'lib', 'install-record.mjs')).href;
+  const r = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script, moduleUrl, real, dir], { encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
   assert.equal(r.error, undefined, `the call must not block: ${r.error && r.error.code}`);
   assert.equal(r.stdout, 'NULL');
 });
