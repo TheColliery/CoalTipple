@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+delete process.env.CLAUDE_CONFIG_DIR; // it would redirect the made-up user file to the real one
 import { loadMergedConfig } from './config-load.mjs';
 import { sandboxEnv } from './test-env.mjs';
 
@@ -112,7 +113,7 @@ const FABLE_LINE = /\nfable \(the top rung, real money\): [^\n]*/;
 for (const hook of HOOKS) {
   const label = path.relative(ROOM, hook).replaceAll('\\', '/');
   const cases = [
-    ['no answer on record', () => [null, null, undefined], 'ASK', /^fable \(the top rung, real money\): ASK before any fable-family worker, one question with four options: \(1\) this once, nothing stored \(recommended\); \(2\) always in this project, meaning this folder ".*"; \(3\) always in every project, including repositories you clone later \(real money each time\); \(4\) no\. On \(2\) add ".*": \{"ino": ("\d+"|null), "at": "\d{4}-\d\d-\d\d"\} under "folders" in ".*fable-consent\.json"; on \(3\) set "fableConsent": true in ".*\.coaltipple\.json"\. Never write the answer into a project file\.$/],
+    ['no answer on record', () => [null, null, undefined], 'ASK', /^fable \(the top rung, real money\): ASK before any fable-family worker, one question with four options: \(1\) this once, nothing stored \(recommended\); \(2\) always in this project, meaning this folder ".*"; \(3\) always in every project, including repositories you clone later \(real money each time\); \(4\) no\. On \(2\), if ".*fable-consent\.json" does not exist yet, write it whole as \{"schema": 1, "folders": \{".*": \{"ino": ("\d+"|null), "at": "\d{4}-\d\d-\d\d"\}\}\}; if it exists, add only ".*": \{"ino": ("\d+"|null), "at": "\d{4}-\d\d-\d\d"\} under "folders"; on \(3\) set "fableConsent": true in ".*\.coaltipple\.json"\. Never write the answer into a project file\.$/],
     ['a project true', () => [null, { fableConsent: true }, undefined], 'ASK', /: ASK before any fable-family worker/],
     ['your own true', () => [{ fableConsent: true }, null, undefined], 'ALWAYS', /^fable \(the top rung, real money\): ALWAYS for this session \(your own file says always\): a fable-family worker starts without a question\.$/],
     ['your own true and a project false', () => [{ fableConsent: true }, { fableConsent: false }, undefined], 'ASK', /: ASK before any fable-family worker/],
@@ -134,7 +135,7 @@ for (const hook of HOOKS) {
       const line = (start.match(FABLE_LINE) || [''])[0].slice(1);
       assert.match(line, shape);
       const prompt = hookOut(hook, EVENTS[1], s);
-      assert.ok(prompt.endsWith(` fable: ${word} (decided at session start)`), prompt);
+      assert.ok(prompt.endsWith(` fable: ${word} (decided now from your own files)`), prompt);
       assert.doesNotMatch(start, /once\/always-this-project\/no/);
     });
   }
@@ -143,7 +144,7 @@ for (const hook of HOOKS) {
     const real = fs.realpathSync.native(s.proj);
     fs.writeFileSync(path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json'), JSON.stringify({ schema: 1, folders: { [real]: { ino: '1', at: '2026-12-18' } } }));
     const out = hookOut(hook, EVENTS[1], s);
-    if (/^\d+$/.test(String(fs.statSync(real, { bigint: true }).ino)) && fs.statSync(real, { bigint: true }).ino !== 0n) assert.ok(out.endsWith('fable: ASK (decided at session start)'), 'another inode: asked again');
+    if (/^\d+$/.test(String(fs.statSync(real, { bigint: true }).ino)) && fs.statSync(real, { bigint: true }).ino !== 0n) assert.ok(out.endsWith('fable: ASK (decided now from your own files)'), 'another inode: asked again');
     const env = sandboxEnv(s.home);
     for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
     const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ ...EVENTS[1], cwd: real }), cwd: s.proj, env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS });
@@ -158,3 +159,25 @@ test('both hook copies state the same fable line for the same files', (t) => {
   assert.ok(a.length > 0);
   assert.equal(a, b);
 });
+
+// The ASK line spells the store whole for a new store; written as the line says, the next session reads ALWAYS.
+for (const hook of HOOKS) {
+  const label = path.relative(ROOM, hook).replaceAll('\\', '/');
+  test(`${label}: the answer for this folder, written into a new store as the line spells it, reads ALWAYS at the next session start`, (t) => {
+    const s = sandbox(t, null, null);
+    const line = (hookOut(hook, EVENTS[0], s).match(FABLE_LINE) || [''])[0];
+    const whole = line.match(/does not exist yet, write it whole as (\{"schema": 1, "folders": \{.*?\}\}\}); if it exists/);
+    assert.ok(whole, `the line spells the whole file: ${line}`);
+    const store = JSON.parse(line.match(/if (".*?fable-consent\.json") does not exist yet/)[1]);
+    fs.mkdirSync(path.dirname(store), { recursive: true });
+    fs.writeFileSync(store, whole[1]);
+    assert.match(hookOut(hook, EVENTS[0], s), /ALWAYS for this session \(your answer for this folder\)/);
+    assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (decided now from your own files)'));
+  });
+  test(`${label}: when your own file says false, the ask line says answer (2) takes effect only once that false is gone`, (t) => {
+    const clause = 'your own file says false, so you are asked every time; answer (2) takes effect only once that false is gone';
+    assert.ok(hookOut(hook, EVENTS[0], sandbox(t, { fableConsent: false }, null)).includes(clause));
+    assert.ok(!hookOut(hook, EVENTS[0], sandbox(t, null, null)).includes(clause), 'not said when no file of yours says false');
+    assert.ok(!hookOut(hook, EVENTS[0], sandbox(t, null, { fableConsent: false })).includes(clause), 'not said for a project false');
+  });
+}

@@ -274,9 +274,10 @@ function fableLine(state) {
   const q = (s) => JSON.stringify(oneLine(String(s)));
   if (decision.answer === 'always') return `fable (the top rung, real money): ALWAYS for this session (${decision.why}): a fable-family worker starts without a question.`;
   if (decision.answer === 'never') return `fable (the top rung, real money): NEVER for this session (${decision.why}): no fable-family worker; stay at the rung below fable.`;
+  const mineFalse = decision.why === 'your own file says ask' ? ' Note: your own file says false, so you are asked every time; answer (2) takes effect only once that false is gone.' : '';
   const where = folder === null ? 'this folder' : `this folder ${q(folder)}`;
   const entry = folder === null ? 'an entry for this folder' : `${q(folder)}: {"ino": ${ino === null ? 'null' : q(ino)}, "at": ${q(todayISO(Date.now()))}}`;
-  return `fable (the top rung, real money): ASK before any fable-family worker, one question with four options: (1) this once, nothing stored (recommended); (2) always in this project, meaning ${where}; (3) always in every project, including repositories you clone later (real money each time); (4) no. On (2) add ${entry} under "folders" in ${q(fableStorePath())}; on (3) set "fableConsent": true in ${q(path.join(claudeBaseDir(), '.coaltipple.json'))}. Never write the answer into a project file.`;
+  return `fable (the top rung, real money): ASK before any fable-family worker, one question with four options: (1) this once, nothing stored (recommended); (2) always in this project, meaning ${where}; (3) always in every project, including repositories you clone later (real money each time); (4) no. On (2), if ${q(fableStorePath())} does not exist yet, write it whole as {"schema": 1, "folders": {${entry}}}; if it exists, add only ${entry} under "folders"; on (3) set "fableConsent": true in ${q(path.join(claudeBaseDir(), '.coaltipple.json'))}. Never write the answer into a project file.${mineFalse}`;
 }
 // SAFER-VALUE-WINS (hooks-safety.md §9): a project .coaltipple.json arrives WITH A
 // CLONED REPO -- untrusted. Only the keys THIS hook actually reads+branches on need the
@@ -671,7 +672,7 @@ function main() {
     // on a very long session that never compacts, early-context attention on that resident
     // contract can fade -- this one-liner is the safety net that re-surfaces "there is a
     // contract, go check it". A shrink, never a removal.
-    process.stdout.write(`[CoalTipple] Route this turn per the resident routing contract.${hint}${nonEnglish}${cue} fable: ${fable.decision.answer.toUpperCase()} (decided at session start)`);
+    process.stdout.write(`[CoalTipple] Route this turn per the resident routing contract.${hint}${nonEnglish}${cue} fable: ${fable.decision.answer.toUpperCase()} (decided now from your own files)`);
     return;
   }
   // SessionStart (and any non-prompt event) -> inject the routing contract, plus the
