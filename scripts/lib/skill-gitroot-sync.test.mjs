@@ -25,22 +25,22 @@ function skillRule(file) {
 
 // What each text must say, as one pattern per text: the README's words and the SKILL's words differ, the five facts do not.
 const FACTS = [
-  ['the start folder is where the session was opened', /start folder/i, /start folder \(the folder this session was opened in\)/i],
-  ['inside home the search stops at home', /home folder/i, /inside the user's home folder[^;]*never above home/i],
-  ['above the start folder a .git counts only when you own it', /counts only when you own it/i, /above it whose `\.git` you can confirm[^;]*owns together with the folder/i],
-  ['on Windows no owner can be read, so nothing above counts', /Windows no owner can be read/i, /on Windows you cannot, so none above counts/i],
-  ['when no .git counts the start folder is the project folder', /start folder's own `\.git` counts/i, /`<gitroot>` is the start folder itself[^.]*never one above it/i],
+  ['the start folder is where the session was opened', /^\*\*`<gitroot>`\*\* is the session's start folder/i, /start folder \(the folder this session was opened in\)/i],
+  ['inside home the search stops at home', /The search never goes above your home folder/i, /inside the user's home folder[^;]*never above home/i],
+  ['above the start folder a .git counts only when you own it', /counts only when you own it: you must own both that folder and its `\.git`/i, /above it whose `\.git` you can confirm[^;]*owns together with the folder/i],
+  ['on Windows no owner can be read, so nothing above counts', /On Windows no owner can be read/i, /on Windows you cannot, so none above counts/i],
+  ['when no .git counts the start folder is the project folder', /The start folder's own `\.git` always counts/i, /`<gitroot>` is the start folder itself[^.]*never one above it/i],
 ];
 
 test('README states each of the five facts', () => {
   const para = readmeRule();
-  for (const [name, inReadme] of FACTS) assert.match(para, inReadme, name);
+  assert.deepEqual(FACTS.filter(([, inReadme]) => !inReadme.test(para)).map(([name]) => name), []);
 });
 
 for (const dir of [['skills'], ['plugin', 'skills']]) {
   test(`${dir.join('/')}/coaltipple/SKILL.md states each of the five facts`, () => {
     const rule = skillRule([...dir, 'coaltipple', 'SKILL.md']);
-    for (const [name, , inSkill] of FACTS) assert.match(rule, inSkill, name);
+    assert.deepEqual(FACTS.filter(([, , inSkill]) => !inSkill.test(rule)).map(([name]) => name), []);
   });
 
   test(`${dir.join('/')}: no file still says the project folder is the nearest ancestor with a .git`, () => {
