@@ -106,6 +106,10 @@ function parseValue(spec, raw) {
       if (raw !== 'true' && raw !== 'false') return { error: `${spec.key} needs true or false` };
       return { value: raw === 'true' };
     }
+    case 'consent': {
+      if (raw !== 'true' && raw !== 'false' && raw !== 'never') return { error: `${spec.key} needs true, false or never` };
+      return { value: raw === 'never' ? 'never' : raw === 'true' };
+    }
     case 'int': {
       if (raw === undefined || raw.trim() === '' || !/^-?\d+$/.test(raw.trim())) {
         return { error: `${spec.key} must be an integer` };
@@ -229,10 +233,15 @@ function main() {
     // look like a flag (does not start with '-'). A flag-shaped next token means the
     // user forgot the value — pass undefined so parseValue emits the "needs a value" error
     // rather than silently swallowing the next flag as data (M7a fix).
+    if (toProject && spec.key === 'modelTiers') { console.error('Error: model pins count only in your own file, so a project file takes none. Nothing was written.'); process.exitCode = 1; return; }
     const nextToken = args[i + 1]
     const rawValue = (nextToken !== undefined && !nextToken.startsWith('-')) ? args[++i] : undefined
     const parsed = parseValue(spec, rawValue)
     if (parsed.error) { console.error(`Error: ${parsed.error}`); process.exitCode = 1; return; }
+    if (toProject && spec.key === 'fableConsent' && parsed.value === true) {
+      console.error('Error: a project file may set fableConsent only to false or never. "Always in this folder" is answer (2) of the question a session asks, kept in your own store under ~/.claude; "always in every project" is node scripts/configure.mjs --fableConsent true, written to your own file. Nothing was written.');
+      process.exitCode = 1; return;
+    }
     edits.push([spec.key, parsed.value]);
   }
   if (!edits.length) { console.error('Error: no settings given. Try --help.'); process.exitCode = 1; return; }

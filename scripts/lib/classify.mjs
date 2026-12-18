@@ -157,8 +157,8 @@ function belowSensitiveFloor(m, floor) {
 }
 
 // Fable is the top routable rung (reasoning), but spawning it bills real money, so the
-// agent ASKS the user before spawning a fable worker — once / always-this-project (persists
-// the `fableConsent` config key) / no (SKILL.md Step 2). This is the deterministic TRIGGER:
+// agent ASKS the user before spawning a fable worker — this once / always in this folder (your own store) / always in every project (your own config's
+// `fableConsent`) / no (SKILL.md Step 2). This is the deterministic TRIGGER:
 // does the resolved worker land on fable? On "no", the agent does NOT climb into fable — it
 // caps at the rung below fable (the top NON-fable tier the ranking resolves — opus today, never
 // hardcoded), taking the SAME spawn-fail-fall a blocked/unavailable fable takes (block the

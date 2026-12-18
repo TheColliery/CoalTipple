@@ -224,18 +224,70 @@ function readCfgFile(file, root) {
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { cfg: parsed, reason: null };
   return { cfg: null, reason: 'not a JSON object' };
 }
+// The top-tier (fable) consent. The decision below is scripts/lib/fable-consent.mjs's, inlined verbatim (Phoenix #9: the hook cannot import); scripts/verify.mjs fails if the two drift.
+// <fable-consent-shared: decideFable> -- the conductor inlines this block verbatim; edit it here, then mirror it there
+function fableValue(v) {
+  if (v === true || v === false) return v;
+  return typeof v === 'string' && v.toLowerCase() === 'never' ? 'never' : undefined; // anything else reads as absent
+}
+// A folder record counts when the path matches and, where the record and the folder both carry an inode, the inodes match.
+function folderRecordHolds(store, folder, ino) {
+  if (!store || typeof store !== 'object' || store.schema !== 1 || !store.folders || typeof store.folders !== 'object' || typeof folder !== 'string') return false;
+  if (!Object.prototype.hasOwnProperty.call(store.folders, folder)) return false;
+  const rec = store.folders[folder];
+  if (!rec || typeof rec !== 'object') return false;
+  if (rec.ino == null || ino == null) return true;
+  return typeof rec.ino === 'string' && typeof ino === 'string' && rec.ino === ino;
+}
+// user, project: the parsed config objects (or null); folder: the session folder's real path; ino: its inode as a decimal string or null; store: the parsed folder store or null.
+function decideFable(user, project, folder, ino, store) {
+  const u = fableValue(user && user.fableConsent);
+  const p = fableValue(project && project.fableConsent);
+  if (u === 'never') return { answer: 'never', why: 'your own file says never' };
+  if (p === 'never') return { answer: 'never', why: 'this project file says never' };
+  if (p === false) return { answer: 'ask', why: 'this project file says ask' };
+  if (u === false) return { answer: 'ask', why: 'your own file says ask' };
+  if (u === true) return { answer: 'always', why: 'your own file says always' };
+  if (folderRecordHolds(store, folder, ino)) return { answer: 'always', why: 'your answer for this folder' };
+  return { answer: 'ask', why: 'no answer of yours is on record' };
+}
+// </fable-consent-shared: decideFable>
+// What the decision needs from the disk: the session's folder (CLAUDE_PROJECT_DIR, else the payload's cwd, else this process's cwd) as a real path, its inode as a decimal string
+// (null where the platform reports 0), and the user's own folder store. Every failure reads as "no answer on record".
+function fableFolder(payloadCwd) {
+  const start = process.env.CLAUDE_PROJECT_DIR || (typeof payloadCwd === 'string' && payloadCwd) || process.cwd();
+  try { return fs.realpathSync.native(start); } catch { return null; }
+}
+function fableIno(folder) {
+  try { const ino = fs.statSync(folder, { bigint: true }).ino; return ino === 0n ? null : String(ino); } catch { return null; }
+}
+function fableStorePath() { return path.join(claudeBaseDir(), 'coal', 'coaltipple', 'fable-consent.json'); }
+function fableState(payloadCwd) {
+  const folder = fableFolder(payloadCwd);
+  const ino = folder === null ? null : fableIno(folder);
+  const store = readCfgFile(fableStorePath()).cfg; // read only to answer; a missing store is no record
+  return { folder, ino, decision: decideFable(_raw.global, _raw.project, folder, ino, store) };
+}
+// The line the agent reads. Every path is JSON-quoted and made one line; the words come from this table.
+function fableLine(state) {
+  const { folder, ino, decision } = state;
+  const q = (s) => JSON.stringify(oneLine(String(s)));
+  if (decision.answer === 'always') return `fable (the top rung, real money): ALWAYS for this session (${decision.why}): a fable-family worker starts without a question.`;
+  if (decision.answer === 'never') return `fable (the top rung, real money): NEVER for this session (${decision.why}): no fable-family worker; stay at the rung below fable.`;
+  const where = folder === null ? 'this folder' : `this folder ${q(folder)}`;
+  const entry = folder === null ? 'an entry for this folder' : `${q(folder)}: {"ino": ${ino === null ? 'null' : q(ino)}, "at": ${q(todayISO(Date.now()))}}`;
+  return `fable (the top rung, real money): ASK before any fable-family worker, one question with four options: (1) this once, nothing stored (recommended); (2) always in this project, meaning ${where}; (3) always in every project, including repositories you clone later (real money each time); (4) no. On (2) add ${entry} under "folders" in ${q(fableStorePath())}; on (3) set "fableConsent": true in ${q(path.join(claudeBaseDir(), '.coaltipple.json'))}. Never write the answer into a project file.`;
+}
 // SAFER-VALUE-WINS (hooks-safety.md §9): a project .coaltipple.json arrives WITH A
 // CLONED REPO -- untrusted. Only the keys THIS hook actually reads+branches on need the
 // clamp (mode and enableRouting/routing gate routingOff below; disableRouting gates the switch-off list in main(); updateMode gates the self-update nudge) --
-// fableConsent is agent-executed / never read by this hook, so its clamp lives only in
-// scripts/lib/config-load.mjs (used by configure.mjs --list), not duplicated here dead.
+// fableConsent is decided below (decideFable, a verbatim copy of scripts/lib/fable-consent.mjs's block), not by this ordered-enum clamp.
 // Index 0 = safest. Keep in sync with config-load.mjs's SAFER_ENUM for these two keys (same ordering rationale); the other ordered keys there are read by the agent only.
 const SAFER_ENUM = { mode: ['off', 'delegation', 'escalation', 'auto'], updateMode: ['off', 'remind', 'ask', 'auto'] };
 // hooks-safety.md §9 (corrected 2026-07-27): an ABSENT global is the SCHEMA DEFAULT,
 // not "nothing to clamp" -- matches config-load.mjs's SCHEMA_DEFAULT_ENUM (mode's default
 // 'auto' is a no-op ceiling; updateMode's 'ask' genuinely protects a zero-customization
-// install). fableConsent has no entry here at all (see the header comment above), so it
-// never needed this and isn't part of the discussion the config-load.mjs comment records.
+// install).
 const SCHEMA_DEFAULT_ENUM = { mode: 'auto', updateMode: 'ask' };
 // The routing master switch and its legacy name are LOWER-ONLY. Safe end = false (routing off, read by
 // routingOff below), schema default = true, so a project false always wins and anything else (true, or a non-boolean)
@@ -253,6 +305,8 @@ function enumLiteral(order, v) {
   return i === -1 ? null : order[i];
 }
 let _cfg;
+let _fable = null; // the decided consent state for this run (set in main), read by contract()
+let _raw = { global: null, project: null }; // the two files as read, for the consent decision
 // What the walk resolved, kept for the SessionStart report: the git
 // root, the candidate list, the index of the winning EXISTING candidate (-1 = none
 // exists), and each side's UNREADABLE reason (null = readable or absent).
@@ -275,6 +329,7 @@ function loadCfg() {
   const projectPath = hitIdx === -1 ? null : candidates[hitIdx];
   const { cfg: project, reason: projectReason } = projectPath === null ? { cfg: null, reason: null } : readCfgFile(projectPath, root);
   _walk = { root, candidates, hitIdx, globalPath, globalReason, projectReason };
+  _raw = { global, project };
   // Merge only when something loaded; keep null (= "no config") if neither did, so
   // the existing `if (cfg && ...)` guards in main() behave exactly as before.
   const merged = global || project ? { ...(global || {}), ...(project || {}) } : null;
@@ -465,7 +520,8 @@ function langLine(cfg) {
 }
 function contract(cfg) {
   return [
-    '[CoalTipple] Model/effort routing active on Claude Code only (on any other platform routing is OFF: do the work yourself and spawn nothing). Before delegating, ensure a valid model-tier ranking exists (it is the alias floor haiku<sonnet<opus<fable + your modelTiers pins; fable = the top rung, a real-money spawn you ASK before using [once/always-this-project/no], else cap at the rung BELOW fable as READ from the ranking, never a hardcoded model; rebuild it via the coaltipple skill if missing/corrupt). Then:',
+    '[CoalTipple] Model/effort routing active on Claude Code only (on any other platform routing is OFF: do the work yourself and spawn nothing). Before delegating, ensure a valid model-tier ranking exists (it is the alias floor haiku<sonnet<opus<fable + your modelTiers pins; fable = the top rung, a real-money spawn governed by the fable line below; where that line does not allow it, cap at the rung BELOW fable as READ from the ranking, never a hardcoded model; rebuild it via the coaltipple skill if missing/corrupt). Then:',
+    fableLine(_fable),
     '- Routing degrades safe on any Claude Code version: an unfamiliar model classifies as a strong tier, a failed spawn falls to the next available, and the platform resolves each alias to its current best model at spawn-time (verified across the 2.1.x line).',
     '- DELEGATE-DOWN a task you can do but is large + cheap, to a lower tier — ONLY with a compact task-contract (goal+constraints+interface+done) AND verify the returned output on merge. Skip it for small tasks (spawn overhead beats the saving).',
     '- ESCALATE-UP a task beyond the current tier for quality. A worker that fails RETURNS its result and the MAIN re-routes. Spawn/fan-out discipline is CoalFace\'s authority, not this contract\'s.',
@@ -580,6 +636,8 @@ function main() {
   // null-deref / silent-wrong read. Non-object -> keep the empty-object default.
   try { const parsed = JSON.parse(readStdin() || '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed; } catch {}
   const event = input.hook_event_name || input.hookEventName || '';
+  const fable = fableState(input.cwd);
+  _fable = fable;
 
   if (event === 'UserPromptSubmit') {
     const prompt = input.prompt || input.user_prompt || '';
@@ -613,7 +671,7 @@ function main() {
     // on a very long session that never compacts, early-context attention on that resident
     // contract can fade -- this one-liner is the safety net that re-surfaces "there is a
     // contract, go check it". A shrink, never a removal.
-    process.stdout.write(`[CoalTipple] Route this turn per the resident routing contract.${hint}${nonEnglish}${cue}`);
+    process.stdout.write(`[CoalTipple] Route this turn per the resident routing contract.${hint}${nonEnglish}${cue} fable: ${fable.decision.answer.toUpperCase()} (decided at session start)`);
     return;
   }
   // SessionStart (and any non-prompt event) -> inject the routing contract, plus the

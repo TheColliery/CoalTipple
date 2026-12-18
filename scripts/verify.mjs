@@ -351,6 +351,30 @@ try {
   }
 } catch (e) { fail(`identity-read sync: ${e.message}`); }
 
+// The top-tier consent decision: the conductor INLINES scripts/lib/fable-consent.mjs's decideFable block (Phoenix #9), the one place the answer is computed. A copy that drifts
+// states a different answer than the agent reads, so the block is held byte-equal across the lib, the conductor and its plugin/ mirror.
+console.log('fable-consent sync (conductor inline vs fable-consent.mjs decideFable):');
+try {
+  const OPEN = '// <fable-consent-shared: decideFable>';
+  const CLOSE = '// </fable-consent-shared: decideFable>';
+  const region = (text) => {
+    const a = text.indexOf(OPEN);
+    const b = text.indexOf(CLOSE);
+    return a === -1 || b === -1 || b < a ? null : text.slice(a, b + CLOSE.length).replace(/\r\n/g, '\n');
+  };
+  const lib = region(fs.readFileSync(path.join(repo, 'scripts', 'lib', 'fable-consent.mjs'), 'utf8'));
+  if (lib === null) fail('scripts/lib/fable-consent.mjs lost its <fable-consent-shared> markers');
+  for (const rel of [['hooks', 'coaltipple-conductor.js'], ['plugin', 'hooks', 'coaltipple-conductor.js']]) {
+    const file = path.join(repo, ...rel);
+    if (!fs.existsSync(file)) { if (rel[0] === 'hooks') fail(`${rel.join('/')} is missing`); continue; } // the plugin/ mirror is built by build-dist.mjs; the dist check owns its absence
+    const inlined = region(fs.readFileSync(file, 'utf8'));
+    if (lib === null) continue;
+    if (inlined === null) fail(`${rel.join('/')} lost its <fable-consent-shared> markers -- the consent decision is gone from the hook`);
+    else if (lib !== inlined) fail(`${rel.join('/')} decideFable block DRIFTED from scripts/lib/fable-consent.mjs (edit the lib, then mirror it verbatim)`);
+    else ok(`${rel.join('/')} decideFable block == fable-consent.mjs (${lib.split('\n').length} lines)`);
+  }
+} catch (e) { fail(`fable-consent sync: ${e.message}`); }
+
 // The JSONC strip call (regex AND callback) and the config byte bound live in scripts/lib and are inlined in the conductor (Phoenix #9) and its plugin/ mirror.
 // A copy that drifts reads green everywhere else: jsonc-sync.mjs names it. Also pinned by scripts/lib/jsonc-linear.test.mjs.
 console.log('JSONC strip + byte bound sync (jsonc.mjs, config-bound.mjs vs the conductor and its plugin/ mirror):');

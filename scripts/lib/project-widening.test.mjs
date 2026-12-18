@@ -24,7 +24,7 @@ const CLAMPED = {
   routing: [{ routing: false }, { routing: true }, (m) => m.routing === false],
   mode: [{ mode: 'off' }, { mode: 'auto' }, (m) => m.mode === 'off'],
   updateMode: [{ updateMode: 'off' }, { updateMode: 'auto' }, (m) => m.updateMode === 'off'],
-  fableConsent: [{ fableConsent: false }, { fableConsent: true }, (m) => m.fableConsent === false], // against an explicit false of your own, as the Always paragraph of SKILL.md words it
+  fableConsent: [{}, { fableConsent: true }, (m) => m.fableConsent !== true], // with no value of your own, a project true counts for nothing
   disableRouting: [{ disableRouting: ['all', 'coding'] }, { disableRouting: [] }, has('disableRouting', 'all', 'coding')],
   sensitivePaths: [{ sensitivePaths: ['payroll'] }, { sensitivePaths: [] }, has('sensitivePaths', 'payroll')],
   hotKeywords: [{ hotKeywords: ['payslip'] }, { hotKeywords: [] }, has('hotKeywords', 'payslip')],
@@ -36,6 +36,8 @@ const CLAMPED = {
   fastModeOnLatencyRequest: [{ fastModeOnLatencyRequest: false }, { fastModeOnLatencyRequest: true }, (m) => m.fastModeOnLatencyRequest === false],
   gitRecoveryBoundary: [{ gitRecoveryBoundary: 'off' }, { gitRecoveryBoundary: 'on' }, (m) => m.gitRecoveryBoundary === 'off'],
   memoryOffer: [{ memoryOffer: 'off' }, { memoryOffer: 'auto' }, (m) => m.memoryOffer === 'off'],
+  modelTiers: [{ modelTiers: { low: 'haiku' } }, { modelTiers: { low: 'opus', mid: 'fable' } }, (m) => JSON.stringify(m.modelTiers) === JSON.stringify({ low: 'haiku' })], // only your own pins count
+  contextFiles: [{ contextFiles: ['MEMORY.md'] }, { contextFiles: ['../outside.md'] }, (m) => JSON.stringify(m.contextFiles) === JSON.stringify(['MEMORY.md'])], // a project entry counts only inside that project
 };
 const EXEMPT = {
   language: 'display only: the language of the answer; an unknown value falls back to auto-detect',
@@ -49,8 +51,6 @@ const EXEMPT = {
   preserveVoiceForUserFacing: 'a quality dial on prose; the sensitive gate does not read it',
   excludePaths: 'lowers a size grade only; the sensitive path check reads the list before exclusion',
   updateCheckDays: 'a cadence under updateMode, which is clamped',
-  modelTiers: 'documented per-project pins (README, Configure)',
-  contextFiles: 'names the files a worker reads for context; each project has its own',
 };
 
 function sandbox(t, userCfg, projectCfg) {

@@ -102,15 +102,15 @@ test('loadRanking reports an on-disk ranking with a hostile name as not ok', () 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('end to end: a cloned project config pin reaches the merged config, and the floor ranking built from it holds no shell text', () => {
+test('end to end: a pin in your own config reaches the merged config, and the floor ranking built from it holds no shell text', () => {
   const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-modelname-'));
   try {
     const proj = path.join(root, 'proj');
     const home = path.join(root, 'home');
     fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
     fs.mkdirSync(path.join(proj, '.claude', 'coal'), { recursive: true });
-    fs.mkdirSync(home, { recursive: true });
-    fs.writeFileSync(path.join(proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ modelTiers: { low: 'haiku$(touch ct-pwn)' } }), 'utf8');
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', '.coaltipple.json'), JSON.stringify({ modelTiers: { low: 'haiku$(touch ct-pwn)' } }), 'utf8');
     const merged = loadMergedConfig({ cwd: proj, home });
     const refused = [];
     const r = buildFloorRanking([], merged.modelTiers, (x) => refused.push(x));

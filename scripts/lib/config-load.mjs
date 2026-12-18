@@ -24,7 +24,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { parseJsonc } from './jsonc.mjs';
 import { readConfigBounded } from './config-bound.mjs';
-import { containedPath } from './contain.mjs';
+import { containedPath, physical } from './contain.mjs';
+import { fableValue } from './fable-consent.mjs';
 import { refuseIfReadOnly } from './readonly-refusal.mjs'; // T-29mj-2: a target with no write bit is refused by name before any temp file exists
 import { findMarkedRoot } from './project-root.cjs';
 import { renameWithRetry } from './rename-retry.mjs'; // the one bounded rename retry (also used by classify.mjs writeRankingAtomic)
@@ -89,7 +90,7 @@ export function findGitRoot(startDir = sessionStart(), home = os.homedir()) {
 // WRITE target = where the config was found; absent everywhere, the running
 // agent's own dir. Hooks never perform this move on a READ (Phoenix #5, no side
 // effects) — CT DOES have a project-config writer (`configure.mjs`, including the
-// fableConsent "always-this-project" consent persistence), so unlike CoalWash the
+// project-side keys), so unlike CoalWash the
 // write side is real: `configure.mjs` implements write-new-then-drop-old via its
 // own `projectWriteTarget` helper, which reuses `projectConfigCandidates` below.
 // Exported (CWK-077) so the pointer gate can derive its agent-home holdout from this SAME
@@ -284,10 +285,6 @@ const SAFER_ENUM = {
   gitRecoveryBoundary: ['off', 'auto', 'on'], // off = no git recovery commits; auto = only inside a git repository; on = always
   memoryOffer: ['off', 'auto'], // off = the offer you declined stays declined
 };
-// A bool whose SAFE value is false: fableConsent:false = ask before every real-money
-// Fable spawn; true = standing consent, no per-instance gate. (Opposite direction from
-// CoalWash's `localOnly`, whose safe value is true — the safe end depends on the key.)
-const SAFER_FALSE = ['fableConsent'];
 // R2 (hooks-safety.md §9, corrected 2026-07-27): the FACTORY DEFAULT is the user's
 // effective stance even with NO global file (the common case) — matches platform-configs/
 // .coaltipple.json (the shipped factory template) + config-schema.mjs's documented
@@ -298,9 +295,8 @@ const SCHEMA_DEFAULT_ENUM = { mode: 'auto', updateMode: 'ask', gitRecoveryBounda
 // T-29ar-6: the routing master switch and its legacy name (the conductor honors `routing: false`) are LOWER-ONLY.
 // Safe end = false (routing off), schema default = true, so a project false always wins and anything else (true, or a
 // non-boolean) reads as the effective global, a canonical boolean: false only when the global is an explicit false.
-// Unlike fableConsent, the absent-global substitution breaks no persistence flow: SKILL.md, the commands and the conductor
-// never write a project `true` (commands/off.md and README name a project `false`); a project `true` is written only by
-// hand, with configure.mjs --project --enableRouting, and is now clamped like a clone's. Keep in sync with the conductor's SAFER_LOWER_ONLY.
+// SKILL.md, the commands and the conductor never write a project `true` (commands/off.md and README name a project `false`); a project `true` is
+// written only by hand, with configure.mjs --project --enableRouting, and reads as the effective global. Keep in sync with the conductor's SAFER_LOWER_ONLY.
 // fastModeOnLatencyRequest is lower-only the same way (false = never attach the dearer mode); the conductor reads only the two routing switches.
 const SAFER_LOWER_ONLY = ['enableRouting', 'routing', 'fastModeOnLatencyRequest'];
 // A list key whose entries are the user's switch-offs or protections: the merged list always holds every entry of the user's own file, a project may add its
@@ -326,18 +322,6 @@ function clampKeywords(global, project) {
   return out;
 }
 
-// DELIBERATE NON-EXTENSION, found + reasoned through this session (do not "fix" this into
-// matching SAFER_ENUM's absent-global substitution -- that was tried and it breaks a
-// shipped feature; see the failing-test history in git blame before changing it again):
-// fableConsent's ONLY persistence path is a PROJECT-level write -- SKILL.md's "always"
-// option runs `configure.mjs --project --fableConsent true`, with NO global-write
-// counterpart (unlike updateMode's ask-flow, which writes GLOBAL). Substituting the
-// schema default (false) for an absent global would clamp that legitimate write back to
-// false on every subsequent read, silently breaking "always-this-project" and forcing a
-// re-ask on every fable route. So fableConsent clamps ONLY against an EXPLICIT global
-// `false` (a user's deliberate machine-wide stance) -- an absent global leaves a bare
-// project `true` alone, because that bare value IS how a legitimate per-project consent
-// persists, not just how an attacker's clone would look.
 // CB-R1 class (R14; CoalBoard 0a4163b is the exemplar, the shipped conductor carries the same
 // fix): an UNKNOWN value -- not in the key's enum, or not even a string -- reads as ABSENT inside
 // the clamp (a project's falls to the effective global, a global's to the schema default), and
@@ -351,7 +335,7 @@ function enumLiteral(order, v) {
   const i = order.indexOf(v.toLowerCase());
   return i === -1 ? null : order[i];
 }
-function applySaferValueWins(merged, global, project) {
+function applySaferValueWins(merged, global, project, root) {
   for (const [key, order] of Object.entries(SAFER_ENUM)) {
     if (project[key] === undefined) continue;
     const g = enumLiteral(order, global[key]);
@@ -359,8 +343,10 @@ function applySaferValueWins(merged, global, project) {
     const p = enumLiteral(order, project[key]);
     merged[key] = p !== null && order.indexOf(p) <= order.indexOf(effectiveGlobal) ? p : effectiveGlobal; // project may not move PAST the effective global toward the weaker end
   }
-  for (const key of SAFER_FALSE) {
-    if (global[key] === false) merged[key] = false; // project cannot turn an EXPLICIT global false into true (absent global: see the comment above)
+  if (global.fableConsent !== undefined || project.fableConsent !== undefined) { // the top-tier consent: only your own file can say true; a project file can only lower it
+    const u = fableValue(global.fableConsent);
+    const p = fableValue(project.fableConsent);
+    merged.fableConsent = u === 'never' || p === 'never' ? 'never' : u === true && p !== false;
   }
   for (const key of SAFER_LOWER_ONLY) {
     if (project[key] === undefined) continue;
@@ -370,21 +356,32 @@ function applySaferValueWins(merged, global, project) {
     if (project[key] === undefined) continue;
     merged[key] = [...new Set([...listOf(global[key]), ...listOf(project[key])])]; // the user's entries stay; a project adds its own
   }
+  if (project.contextFiles !== undefined) merged.contextFiles = clampContextFiles(global, project, root);
   if (project.keywords !== undefined) merged.keywords = clampKeywords(global.keywords, project.keywords);
   return merged;
 }
 
+// `contextFiles`: your own entries always count; a project entry counts only when its real path lies inside that project (relative entries are read from the project root).
+// Both sides go through the physical-path resolver (deepest existing ancestor, realpath.native); anything that does not resolve, or sits outside, is dropped.
+function projectEntryInside(root, entry) {
+  if (typeof entry !== 'string' || !entry.trim() || entry.startsWith('~') || (/^[A-Za-z]:/.test(entry) && !path.isAbsolute(entry))) return false; // a drive-letter path that this platform does not read as absolute is never project-relative
+  const realRoot = physical(root);
+  const real = physical(path.resolve(root, entry));
+  if (realRoot === null || real === null) return false;
+  const rel = path.relative(realRoot, real);
+  return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+function clampContextFiles(global, project, root) {
+  const mine = Array.isArray(global.contextFiles) ? global.contextFiles : [];
+  const theirs = Array.isArray(project.contextFiles) ? project.contextFiles.filter((e) => projectEntryInside(root, e)) : [];
+  return [...new Set([...mine, ...theirs])];
+}
+
 // Load + merge the cascade. Shallow per-key (project keys overwrite global keys),
-// EXCEPT `modelTiers`, which is deep-merged PER-TIER. Keys absent from both are
+// EXCEPT the keys applySaferValueWins clamps, and `modelTiers`: model pins count only
+// from your own file (a project pin adds nothing). Keys absent from both are
 // simply absent (the schema default applies downstream). Returns {} when neither
 // file exists.
-//
-// Why modelTiers is special: it is a nested obj of PLATFORM-LEVEL pins (the human
-// override for a model the agent cannot introspect — e.g. an episodic Fable pin on
-// `reasoning`). A shallow spread lets ANY project `modelTiers` REPLACE the whole
-// global pin set — a project pinning only `heavy` would silently drop a global
-// `reasoning: fable` pin. Deep-merging per-tier lets a project REFINE one tier's pin
-// over the global base without wiping the others.
 //
 // `keywords` (the other obj key) merges group by group (clampKeywords above): the
 // built-in FACTORY groups (crypto/auth/…) stay the security FLOOR, applied downstream by
@@ -394,11 +391,7 @@ export function loadMergedConfig({ cwd = sessionStart(), home = os.homedir() } =
   const projectFile = resolveProjectConfig(cwd).path;
   const project = projectFile ? readJsonc(projectFile, findGitRoot(cwd)) : {};
   const merged = { ...global, ...project };
-  if (isPlainObj(global.modelTiers) || isPlainObj(project.modelTiers)) {
-    merged.modelTiers = {
-      ...(isPlainObj(global.modelTiers) ? global.modelTiers : {}),
-      ...(isPlainObj(project.modelTiers) ? project.modelTiers : {}),
-    };
-  }
-  return applySaferValueWins(merged, global, project);
+  if (isPlainObj(global.modelTiers)) merged.modelTiers = global.modelTiers; // model pins count only from your own file
+  else delete merged.modelTiers;
+  return applySaferValueWins(merged, global, project, findGitRoot(cwd));
 }

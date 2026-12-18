@@ -1,0 +1,79 @@
+// The top-tier consent decision (scripts/lib/fable-consent.mjs): the table of answers, the folder store, and the reader that fails closed.
+// Run: node --test fable-consent.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { decideFable, fableValue, readFableStore, fableStorePath, sessionFolder, folderIno } from './fable-consent.mjs';
+
+const STORE = { schema: 1, folders: { '/work/app': { ino: '77', at: '2026-12-18' }, '/work/noino': { ino: null, at: '2026-12-18' } } };
+const F = '/work/app';
+
+// [name, your file, project file, folder, ino, store, expected answer]
+const TABLE = [
+  ['nothing on record asks', null, null, F, '77', null, 'ask'],
+  ['your own never wins', { fableConsent: 'never' }, { fableConsent: true }, F, '77', STORE, 'never'],
+  ['a project never holds', { fableConsent: true }, { fableConsent: 'never' }, F, '77', STORE, 'never'],
+  ['a project never is read without case', null, { fableConsent: 'NEVER' }, F, '77', STORE, 'never'],
+  ['a project false lowers your true to ask', { fableConsent: true }, { fableConsent: false }, F, '77', STORE, 'ask'],
+  ['a project false lowers a folder record to ask', null, { fableConsent: false }, F, '77', STORE, 'ask'],
+  ['your own false asks whatever any folder record says', { fableConsent: false }, null, F, '77', STORE, 'ask'],
+  ['your own true is always', { fableConsent: true }, null, F, '77', null, 'always'],
+  ['a project true adds nothing', null, { fableConsent: true }, F, '77', null, 'ask'],
+  ['a project true adds nothing beside your false', { fableConsent: false }, { fableConsent: true }, F, '77', null, 'ask'],
+  ['a folder record is always for that folder', null, null, F, '77', STORE, 'always'],
+  ['a folder record does not reach another folder', null, null, '/work/other', '77', STORE, 'ask'],
+  ['a folder made again at the same path (another inode) is asked again', null, null, F, '78', STORE, 'ask'],
+  ['a record with no inode counts for the path', null, null, '/work/noino', '5', STORE, 'always'],
+  ['a folder with no inode counts for the path', null, null, F, null, STORE, 'always'],
+  ['a malformed store (schema 2) is no record', null, null, F, '77', { schema: 2, folders: STORE.folders }, 'ask'],
+  ['a malformed store (folders is a list) is no record', null, null, F, '77', { schema: 1, folders: [] }, 'ask'],
+  ['a malformed record (a number) is no record', null, null, F, '77', { schema: 1, folders: { [F]: 5 } }, 'ask'],
+  ['a malformed record inode (a number) is no record', null, null, F, '77', { schema: 1, folders: { [F]: { ino: 77 } } }, 'ask'],
+  ['an unknown value of yours reads as absent', { fableConsent: 'yes' }, null, F, '77', null, 'ask'],
+  ['an unknown value of a project reads as absent', null, { fableConsent: 1 }, F, '77', STORE, 'always'],
+  ['an inherited name is not a record', null, null, 'constructor', '1', STORE, 'ask'],
+];
+for (const [name, user, project, folder, ino, store, expected] of TABLE) {
+  test(`decision: ${name}`, () => {
+    const d = decideFable(user, project, folder, ino, store);
+    assert.equal(d.answer, expected);
+    assert.equal(typeof d.why, 'string');
+  });
+}
+
+test('fableValue keeps true, false and never, and reads anything else as absent', () => {
+  assert.deepEqual([true, false, 'never', 'Never'].map(fableValue), [true, false, 'never', 'never']);
+  assert.deepEqual(['true', 0, null, undefined, {}, 'always'].map(fableValue), [undefined, undefined, undefined, undefined, undefined, undefined]);
+});
+
+function scratch(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-fable-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('the store reader returns the parsed store and fails closed on anything else', (t) => {
+  const dir = scratch(t);
+  const p = (n) => path.join(dir, n);
+  fs.writeFileSync(p('ok.json'), JSON.stringify(STORE));
+  assert.deepEqual(readFableStore(p('ok.json')), STORE);
+  fs.writeFileSync(p('bad.json'), '{ not json');
+  fs.writeFileSync(p('list.json'), '[1]');
+  fs.writeFileSync(p('big.json'), ' '.repeat(1024 * 1024 + 10));
+  fs.mkdirSync(p('dir.json'));
+  for (const n of ['bad.json', 'list.json', 'big.json', 'dir.json', 'missing.json']) assert.equal(readFableStore(p(n)), null, n);
+});
+
+test('the store sits beside the ranking, and the session folder and its inode come from the real folder', (t) => {
+  const dir = scratch(t);
+  assert.equal(fableStorePath(dir), path.join(dir, 'coal', 'coaltipple', 'fable-consent.json'));
+  assert.equal(sessionFolder(null, { CLAUDE_PROJECT_DIR: dir }), dir);
+  assert.equal(sessionFolder(dir, {}), dir);
+  assert.equal(sessionFolder(null, {}, () => dir), dir);
+  assert.equal(sessionFolder(null, { CLAUDE_PROJECT_DIR: path.join(dir, 'missing') }), null);
+  const ino = folderIno(dir);
+  assert.ok(ino === null || /^\d+$/.test(ino));
+  assert.equal(folderIno(path.join(dir, 'missing')), null);
+});
