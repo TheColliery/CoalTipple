@@ -236,14 +236,14 @@ Full key reference: every key + default lives in [`scripts/lib/config-schema.mjs
 
 Removing the **plugin** (`claude plugin uninstall coaltipple@coaltipple`) removes the skill, the conductor hook, and the four `/coaltipple` commands—the platform's own plugin-cache install, gone in one step.
 
-Removing a **file-copy install** by deleting its `coaltipple/` skill directory removes only the skill. `node <clone>/scripts/install.mjs --uninstall <agent>`, run from the project, removes that directory when the install record names it, or when the folder is empty whether or not a record names it; a folder that holds files no record names is kept and the command exits 1 (see Install). The conductor hook it seeded at `<gitroot>/.claude/.coaltipple/hooks/coaltipple-conductor.js` is a separate file outside that directory and is not touched—delete it by hand too if you wired it into your own settings.
+Removing a **file-copy install** by deleting its `coaltipple/` skill directory removes only the skill. `node <clone>/scripts/install.mjs --uninstall <agent>`, run from the project, removes that directory when the install record names it, or when the folder is empty whether or not a record names it; a folder that holds files no record names is kept and the command exits 1 (see Install). The conductor hook and its helper it seeded at `<gitroot>/.claude/.coaltipple/hooks/`, `coaltipple-conductor.js` and `project-root.cjs`, are separate files outside that directory and are not touched—delete them by hand too if you wired the conductor into your own settings.
 
 Neither path removes, and neither ever has removed, your state—by design, so a reinstall recovers exactly where you left off:
 
 * the config files (`~/.claude/.coaltipple.json` and any per-project override)
 * the model ranking (`~/.claude/coal/coaltipple/ranking.json`)
 * the self-update stamp (`~/.claude/coal/coaltipple/update-check`)
-* the per-project `<gitroot>/.claude/.coaltipple/` directory (`proposed/` sandbox, `state.json` journal, and—for a file-copy install—the `hooks/coaltipple-conductor.js` copy named above)
+* the per-project `<gitroot>/.claude/.coaltipple/` directory (`proposed/` sandbox, `state.json` journal, and—for a file-copy install—the `hooks/coaltipple-conductor.js` and `hooks/project-root.cjs` copies named above)
 
 Delete these by hand if you want a clean slate—they are plain files under `.claude/`, nothing hidden.
 
