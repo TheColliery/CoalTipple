@@ -2,6 +2,22 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.25] - 2026-12-18
+
+a .git above the start folder counts only when it is yours
+
+### Security
+- Outside your home folder, a folder above the one a session starts in no longer decides the project folder, its config or its state unless you own it. Affected: from v1.0.0 through v1.8.24; fixed in v1.8.25.
+  - A `.git` above the start folder counts only when you own both that folder and the `.git`. On Windows no owner can be read, so none counts there: a session started below a repository's top folder no longer reads that repository's config or keeps its state there.
+  - To use them, start the session at the repository's top folder, the one with the `.git`. On macOS and Linux a repository you own still counts from its subfolders.
+  - A config file in the folder you opened is not read when a `.git` that counts sits above it. Move it to the folder with that `.git`, or run `git init` in the folder you opened.
+  - Outside your home folder, the session prints one `NOT READ:` line at its start when this changes the folder it uses.
+  - What a person loses where this applies: the project config (`.claude/coal/coaltipple.json` and the other paths listed under Configure) and the project state folder `.claude/.coaltipple/`.
+- The installer, given a path outside your home folder, puts its project files beside that path's parent folder when a `.git` above the path is not yours (on Windows, always). To keep the repository's top folder as the project folder, run the installer from inside your home folder.
+
+### Changed
+- The test runner and two canon test files were brought up to the house canon. No user-visible behaviour changes.
+
 ## [1.8.24] - 2026-12-17
 
 the words auth and security mark a task sensitive
