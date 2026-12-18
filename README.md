@@ -166,7 +166,7 @@ The Lock guarantees CoalTipple is only ever in one of two states: *routing corre
 ## 🧠 Memory Anchor
 
 Workers start context-fresh. A **memory anchor** file gives a fresh worker project context.
-* If `contextFiles` is empty, CoalTipple auto-loads `CLAUDE.md` / `AGENTS.md`.
+* If `contextFiles` is empty, CoalTipple auto-loads `CLAUDE.md` / `AGENTS.md`. Your own `contextFiles` entries always count; a project's entry counts only when its real path is inside that project. An entry spelled with `..` is not counted. Where the agent reads the two files itself, it follows these rules as instructions.
 * Offers once to set up an anchor on new projects. Manage manually via `/coaltipple memory`.
 
 ---
@@ -193,7 +193,7 @@ Three real prompts, put through the shipped grader so nothing below is invented�
 | **escalate-up** (real difficulty) | `node scripts/grade-task.mjs --prompt "Prove this numerical algorithm converges by working through the formal mathematical proof step by step"` | `{"grade":5,"tier":"reasoning","reasons":["keyword math(5):mathematical proof"],"sensitive":false,...}` |
 | **sensitive, never-down** | `node scripts/grade-task.mjs --prompt "Write the function that verifies an auth token signature before granting access"` | `{"grade":4,"tier":"heavy","reasons":["keyword security(4):auth"],"sensitive":true,...}` |
 
-The grader only decides the *starting* tier from the prompt text—everything past that point is `SKILL.md`'s behavior, not something this table observed: a delegate-down grade like the first row routes the mechanical bulk to a cheaper worker; the sensitive third row can still climb the staircase but never falls below its graded `heavy` start; and a climb that reaches the fable rung stops at a consent ask before it spends real money—unless `fableConsent` is already `true`.
+The grader only decides the *starting* tier from the prompt text—everything past that point is `SKILL.md`'s behavior, not something this table observed: a delegate-down grade like the first row routes the mechanical bulk to a cheaper worker; the sensitive third row can still climb the staircase but never falls below its graded `heavy` start; and a climb that reaches the fable rung stops at a consent ask before it spends real money—unless you answered always (answer three in your own config file, or answer two for this folder).
 
 **Turn it off:** `/coaltipple off` disables routing for this session only. `enableRouting: false` in this project's `.coaltipple.json` disables it for the whole project. The skill is ordered to read the merged config and check these off-states before its first step, including when you run `/coaltipple` yourself; that is an instruction the agent follows, not a plugin check (see the 1.8.17 entry in CHANGELOG.md for the measured figures).
 
@@ -209,8 +209,8 @@ Everything is tunable in `.coaltipple.json`—a global `~/.claude/.coaltipple.js
 | `mode` | `auto` | Direction: `delegation` (down) \| `escalation` (up) \| `auto` \| `off` |
 | `qualityBar` | `60` | Quality threshold (0–100) for the staircase—raise (~85) for critical logic, lower (~45) for quick drafts |
 | `delegateMinLines` | `120` | Minimum task size below which down-delegation is skipped (spawn-overhead floor) |
-| `fableConsent` | `false` | Standing consent to route to the fable rung (the top rung above opus, a real-money spawn) without asking each time. Unset/`false` = ask once per fable escalation (once / always-this-project / no); `no` caps the climb at the top non-fable rung (opus today—read from the ranking). Set per-project: `node <clone>/scripts/configure.mjs --project --fableConsent true`, run from the project. A project `true` stands unless your global file sets an explicit `false`, so a cloned repository can set it and skip the ask if your global file has no explicit `false`. No installed code reads `fableConsent`: the merge, this check and the ask are prose the agent follows (`SKILL.md`). The merge runs as code only in source-checkout scripts (`scripts/configure.mjs`, `scripts/grade-task.mjs`). |
-| `modelTiers` | unset | Optional pins overlaying the alias floor (e.g. `{ "reasoning": ["future-top-model"] }`)—the one human override for a model the agent cannot see; an unavailable pin falls safely down the ladder at spawn-fail. A vendor can retire a pinned model: its spawn then fails and the route falls to the next model in that tier or below, one failed spawn per route. A pin takes effect, or stops, only when the ranking is next built, so after you add, change or remove a pin, delete `~/.claude/coal/coaltipple/ranking.json` (under `CLAUDE_CONFIG_DIR` when set); the next route that spawns rebuilds it from the alias floor and your current pins. A name may use letters, digits and `._:@/[]-` only (first character a letter or digit); any other name is refused |
+| `fableConsent` | `false` | The top-tier (fable rung, real money) consent. `false` (the default) = the session asks before a fable-family worker, with four answers: this once, nothing stored (recommended); always in this project; always in every project, including repositories you clone later (real money each time); no. Answer two is kept in your own store, `~/.claude/coal/coaltipple/fable-consent.json`, keyed by the folder's real path; answer three is `fableConsent: true` in your own config file. `"never"` = no fable-family worker; the route stays at the rung below fable. A project file may set only `false` or `"never"`: a `true` there counts for nothing, and the session asks. `configure.mjs --project --fableConsent true` writes nothing and refuses. The session-start line states the decided answer (ASK, ALWAYS or NEVER). To be asked every time, write `"fableConsent": false` in your own file (`~/.claude/.coaltipple.json`). |
+| `modelTiers` | unset | Optional pins overlaying the alias floor, read from your own config file only (a project file's pins are not counted; where the agent reads the two files itself, it follows that as an instruction) (e.g. `{ "reasoning": ["future-top-model"] }`)—the one human override for a model the agent cannot see; an unavailable pin falls safely down the ladder at spawn-fail. A vendor can retire a pinned model: its spawn then fails and the route falls to the next model in that tier or below, one failed spawn per route. A pin takes effect, or stops, only when the ranking is next built, so after you add, change or remove a pin, delete `~/.claude/coal/coaltipple/ranking.json` (under `CLAUDE_CONFIG_DIR` when set); the next route that spawns rebuilds it from the alias floor and your current pins. A name may use letters, digits and `._:@/[]-` only (first character a letter or digit); any other name is refused |
 
 Full key reference: every key + default lives in [`scripts/lib/config-schema.mjs`](scripts/lib/config-schema.mjs) and the commented template [`platform-configs/.coaltipple.json`](platform-configs/.coaltipple.json)—or run `node scripts/configure.mjs --help`. A config file over 1 MiB (1,048,576 bytes), or one that grows past that size while it is being read, is never read in full: the conductor names it as `(too large)` in its UNREADABLE line and skips it, a `configure.mjs` write stops without touching it, and `configure.mjs --list` reads it as absent and prints `Skipped <file>: larger than 1048576 bytes, read as absent.`
 
@@ -230,7 +230,7 @@ Full key reference: every key + default lives in [`scripts/lib/config-schema.mjs
 
 ## Known issues
 
-* **`fableConsent: true` may still get one ask.** With `fableConsent: true` in the global or a project config, the session-start line still tells the agent to ask before a fable spawn, so the agent may ask once more. Workaround until a later release keeps the always-record in your own files: answer that ask again.
+* **Upgrading from v1.8.26 or earlier.** If you answered "always" before, the session asks once more, and your answer is now kept in your own store or your own config file. A `fableConsent: true` in a project file counts for nothing.
 
 ## 🗑️ Uninstall
 
@@ -257,7 +257,7 @@ Delete these by hand if you want a clean slate—they are plain files under `.cl
 
 * **Reads** its own config/ranking and your project; **writes** only its own scratch state (a ranking cache, an update-check stamp)—never a target file.
 * **The one defining right:** picking the model a spawned worker runs at—the whole mechanism. A worker gets strictly LESS: a bounded task contract, no re-spawning, no shell/network of its own.
-* **Never** network, exec, or delete by itself; **asks before spending real money** on the fable rung unless `fableConsent` is already `true`, in your global file or a project file (a project `true` stands unless your global file sets an explicit `false`; see the Configure table), and it asks before anything else beyond read+scratch—you, main, execute it on your own tools.
+* **Never** network, exec, or delete by itself; **asks before spending real money** on the fable rung unless you answered always, in your own config file or for this folder (a project file's `fableConsent` cannot answer it; see the Configure table), and it asks before anything else beyond read+scratch—you, main, execute it on your own tools.
 
 Full series matrix + the must-fail set: [Permission Matrix](https://github.com/TheColliery/.github/blob/main/PERMISSION-MATRIX.md)
 
