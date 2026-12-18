@@ -2,6 +2,27 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [2.0.0] - 2026-12-18
+
+the top-tier question has four answers and yours stays in your own files
+
+### Changed
+- Breaking. Before a fable-family worker, the session asks one question with four answers, in this order: this once, nothing stored (recommended); always in this project (the folder the session started in); always in every project, including repositories you clone later (real money each time); no.
+- Answer two is kept in your own store, `~/.claude/coal/coaltipple/fable-consent.json`, keyed by the folder's real path. Answer three is `fableConsent: true` in your own config file.
+- A `fableConsent: true` in a project file counts for nothing: the session asks.
+- If you answered "always" before, you are asked once more.
+- `configure.mjs --project --fableConsent true` writes nothing and points at the question.
+- Model pins (`modelTiers`) count only in your own config file.
+- A project's `contextFiles` entry counts when its real path is inside that project.
+
+### Added
+- The value `"never"` for `fableConsent`: no fable-family worker. A project file may set it.
+- The routing hook states the decided answer (ASK, ALWAYS or NEVER) at session start.
+
+### Security
+- Your own top-tier answer, model pins and memory anchors come from your own files. A project file may set `fableConsent` to `false` or `"never"`, and its `contextFiles` entries count inside that project.
+- Affected: v1.8.26 and earlier; fixed in v2.0.0. Update with `claude plugin update coaltipple@coaltipple`.
+
 ## [1.8.26] - 2026-12-18
 
 your own switch-offs and protections always hold
