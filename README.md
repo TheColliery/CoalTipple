@@ -201,7 +201,7 @@ The grader only decides the *starting* tier from the prompt text—everything pa
 
 ## ⚙️ Configure
 
-Everything is tunable in `.coaltipple.json`—a global `~/.claude/.coaltipple.json` overlaid per key by the first-found project config (`<gitroot>/.claude/coal/coaltipple.json` → `.agents/coal/coaltipple.json` → `.gemini/coal/coaltipple.json` → deprecated `.claude/.coaltipple.json` → deprecated `.coaltipple.json`; project wins, except that a project file can lower `enableRouting` but never raise it over a global `false`), so you can **tune or shut off a globally-installed skill per project** (off-switch: `enableRouting: false`)—a skill you don't need in a given project stops loading (and burning tokens) there. Ships zero-config with optimal defaults. The high-impact keys:
+Everything is tunable in `.coaltipple.json`—a global `~/.claude/.coaltipple.json` overlaid per key by the first-found project config (`<gitroot>/.claude/coal/coaltipple.json` → `.agents/coal/coaltipple.json` → `.gemini/coal/coaltipple.json` → deprecated `.claude/.coaltipple.json` → deprecated `.coaltipple.json`; project wins per key, except that your own switch-offs and protections hold: a project file can only lower `enableRouting`, `mode`, `updateMode`, `fastModeOnLatencyRequest`, `gitRecoveryBoundary` and `memoryOffer`, and its entries in `disableRouting`, `sensitivePaths`, `hotKeywords` and `keywords` are added to yours), so you can **tune or shut off a globally-installed skill per project** (off-switch: `enableRouting: false`)—a skill you don't need in a given project stops loading (and burning tokens) there. Ships zero-config with optimal defaults. The high-impact keys:
 
 | Key | Default | What it does |
 |---|---|---|

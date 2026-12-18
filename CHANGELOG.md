@@ -2,6 +2,19 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.26] - 2026-12-18
+
+your own switch-offs and protections always hold
+
+### Security
+- Your own switch-offs and protections always hold. A project file can only lower `enableRouting`, `mode`, `updateMode`, `fastModeOnLatencyRequest`, `gitRecoveryBoundary` and `memoryOffer`, and its entries in `disableRouting`, `sensitivePaths`, `hotKeywords` and `keywords` are added to yours.
+- Affected: v1.0.0 through v1.8.25; fixed in v1.8.26. Update with `claude plugin update coaltipple@coaltipple`.
+
+### Changed
+- A project's `disableRouting` adds to your list, so a domain you closed in your own file stays closed in every project.
+- A `gitRecoveryBoundary: on` you set in your own file stays `on` in every project.
+- `["ALL"]` in `disableRouting` is read the same as `["all"]`.
+
 ## [1.8.25] - 2026-12-18
 
 a .git above the start folder counts only when it is yours
