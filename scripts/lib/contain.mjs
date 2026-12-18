@@ -52,4 +52,38 @@ function containedPath(projectRoot, target) {
 }
 // </contain-shared: physical+containedPath>
 
-export { physical, containedPath };
+// resolveAsOpened(root, entry) -> the absolute real path the OS opens for `entry`, or null. Segments are taken one at a time from the real path of `root` (or from the entry's own
+// root when it is absolute): a segment that exists is replaced by its realpath.native, so a link is followed BEFORE any later `..`; `..` is the parent of the path resolved so far;
+// `.` and empty segments do nothing; once a segment does not exist, the rest is appended as written. An entry that exists as a name but does not resolve (a dangling or looping
+// link) and a root that does not resolve give null. Callers check containment on this result and keep this result, never the spelling they were given.
+function resolveAsOpened(root, entry) {
+  let cur;
+  let rest = entry;
+  try {
+    if (path.isAbsolute(entry)) {
+      const parsed = path.parse(entry);
+      cur = fs.realpathSync.native(parsed.root);
+      rest = entry.slice(parsed.root.length);
+    } else {
+      cur = fs.realpathSync.native(root);
+    }
+  } catch { return null; }
+  let lexical = false;
+  for (const seg of rest.split(process.platform === 'win32' ? /[\\/]/ : '/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') { cur = path.dirname(cur); continue; }
+    const next = path.join(cur, seg);
+    if (lexical) { cur = next; continue; }
+    try {
+      cur = fs.realpathSync.native(next);
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return null; // fail closed
+      try { fs.lstatSync(next); return null; } catch (e2) { if (e2.code !== 'ENOENT' && e2.code !== 'ENOTDIR') return null; } // a name that exists but does not resolve: a dangling link
+      lexical = true;
+      cur = next;
+    }
+  }
+  return cur;
+}
+
+export { physical, containedPath, resolveAsOpened };

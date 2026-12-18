@@ -24,7 +24,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { parseJsonc } from './jsonc.mjs';
 import { readConfigBounded } from './config-bound.mjs';
-import { containedPath, physical } from './contain.mjs';
+import { containedPath, resolveAsOpened } from './contain.mjs';
 import { fableValue } from './fable-consent.mjs';
 import { refuseIfReadOnly } from './readonly-refusal.mjs'; // T-29mj-2: a target with no write bit is refused by name before any temp file exists
 import { findMarkedRoot } from './project-root.cjs';
@@ -361,19 +361,21 @@ function applySaferValueWins(merged, global, project, root) {
   return merged;
 }
 
-// `contextFiles`: your own entries always count; a project entry counts only when its real path lies inside that project (relative entries are read from the project root).
-// Both sides go through the physical-path resolver (deepest existing ancestor, realpath.native); anything that does not resolve, or sits outside, is dropped.
-function projectEntryInside(root, entry) {
-  if (typeof entry !== 'string' || !entry.trim() || entry.startsWith('~') || (/^[A-Za-z]:/.test(entry) && !path.isAbsolute(entry))) return false; // a drive-letter path that this platform does not read as absolute is never project-relative
-  const realRoot = physical(root);
-  const real = physical(path.resolve(root, entry));
-  if (realRoot === null || real === null) return false;
+// `contextFiles`: your own entries always count, as written. A project entry counts only when the path the OS opens for it (resolveAsOpened: each link followed before the next `..`,
+// relative entries read from the project root) lies strictly inside that project; the entry is then KEPT as that resolved absolute path, so the path that was checked is the path that is used.
+// Anything that does not resolve, or sits outside, is dropped.
+function projectEntryResolved(root, entry) {
+  if (typeof entry !== 'string' || !entry.trim() || entry.startsWith('~') || (/^[A-Za-z]:/.test(entry) && !path.isAbsolute(entry))) return null; // a drive-letter path that this platform does not read as absolute is never project-relative
+  let realRoot;
+  try { realRoot = fs.realpathSync.native(root); } catch { return null; }
+  const real = resolveAsOpened(root, entry);
+  if (real === null) return null;
   const rel = path.relative(realRoot, real);
-  return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+  return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) ? real : null;
 }
 function clampContextFiles(global, project, root) {
   const mine = Array.isArray(global.contextFiles) ? global.contextFiles : [];
-  const theirs = Array.isArray(project.contextFiles) ? project.contextFiles.filter((e) => projectEntryInside(root, e)) : [];
+  const theirs = Array.isArray(project.contextFiles) ? project.contextFiles.map((e) => projectEntryResolved(root, e)).filter((p) => p !== null) : [];
   return [...new Set([...mine, ...theirs])];
 }
 

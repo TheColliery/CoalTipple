@@ -60,11 +60,42 @@ test('contextFiles: your own entries stay; a project entry counts only when its 
   const s2 = sandbox(t, { contextFiles: ['MEMORY.md'] }, { contextFiles: ['../outside.md'] });
   assert.deepEqual(merged(s2).contextFiles, ['MEMORY.md'], 'your entry stays, the outside one is dropped');
   const s3 = sandbox(t, null, { contextFiles: ['docs/NOTES.md', 'AGENTS.md', './CLAUDE.md', '../outside.md'] });
-  assert.deepEqual(merged(s3).contextFiles, ['docs/NOTES.md', 'AGENTS.md', './CLAUDE.md'], 'entries inside the project count');
+  const realProj = fs.realpathSync.native(s3.proj);
+  assert.deepEqual(merged(s3).contextFiles, ['docs/NOTES.md', 'AGENTS.md', 'CLAUDE.md'].map((e) => path.join(realProj, ...e.split('/'))), 'entries inside the project count, kept as the path they resolve to');
   const s4 = sandbox(t, null, { contextFiles: [] });
   const inside = path.join(s4.proj, 'abs.md');
   fs.writeFileSync(path.join(s4.proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: [inside, path.join(s4.home, 'other.md')] }));
   assert.deepEqual(merged(s4).contextFiles, [inside], 'an absolute path inside the project counts, one outside does not');
+});
+
+// A project entry is checked and kept as the path the OS opens for it: each link is followed before the next "..", and the resolved absolute path is what the merge holds.
+test('contextFiles: a project entry is checked and kept as the path it really opens', (t) => {
+  const s = sandbox(t, null, null);
+  const outside = path.join(s.home, 'outside');
+  fs.mkdirSync(path.join(outside, 'child'), { recursive: true });
+  fs.writeFileSync(path.join(outside, 'secret.md'), 'outside');
+  fs.mkdirSync(path.join(s.proj, 'sub'));
+  fs.mkdirSync(path.join(s.proj, 'docs'));
+  fs.writeFileSync(path.join(s.proj, 'a.md'), 'a');
+  fs.writeFileSync(path.join(s.proj, 'docs', 'a.md'), 'a');
+  const entries = ['sub/../a.md', 'docs/a.md', path.join(outside, 'secret.md'), '../outside/secret.md'];
+  fs.writeFileSync(projectFile(s), JSON.stringify({ contextFiles: entries }));
+  const realProj = fs.realpathSync.native(s.proj);
+  const kept = merged(s).contextFiles;
+  assert.ok(!kept.some((p) => p.includes('secret.md')), `no entry that opens the outside file is kept: ${JSON.stringify(kept)}`);
+  assert.ok(kept.includes(path.join(realProj, 'a.md')), 'sub/../a.md lands inside and is kept as its resolved absolute path');
+  assert.ok(kept.includes(path.join(realProj, 'docs', 'a.md')), 'docs/a.md is kept as its resolved absolute path');
+  assert.ok(kept.every((p) => path.isAbsolute(p)), 'every kept entry is the resolved absolute path');
+  assert.equal(kept.length, 2, 'only the two inside entries are kept');
+});
+test('contextFiles: an entry through a link to a folder outside the project is not kept', (t) => {
+  const s = sandbox(t, null, null);
+  const outside = path.join(s.home, 'outside');
+  fs.mkdirSync(path.join(outside, 'child'), { recursive: true });
+  fs.writeFileSync(path.join(outside, 'secret.md'), 'outside');
+  try { fs.symlinkSync(path.join(outside, 'child'), path.join(s.proj, 'link'), process.platform === 'win32' ? 'junction' : 'dir'); } catch (e) { t.skip(`a link cannot be made here: ${e.code}`); return; }
+  fs.writeFileSync(projectFile(s), JSON.stringify({ contextFiles: ['link/../secret.md', 'link/x.md', 'link'] }));
+  assert.deepEqual(merged(s).contextFiles, [], 'an entry that opens a file through the link is not kept, whichever way it is spelled');
 });
 
 // ---- configure.mjs ----
