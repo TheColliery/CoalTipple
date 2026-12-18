@@ -72,6 +72,8 @@ const TESTS = [
   'scripts/lib/project-root-owner.test.js',
   'scripts/lib/project-root-room.test.mjs',
   'scripts/lib/conductor-helper-missing.test.mjs',
+  'scripts/lib/routing-switch-off-holds.test.mjs',
+  'scripts/lib/project-widening.test.mjs',
   'scripts/lib/skill-gitroot-sync.test.mjs',
   'scripts/lib/test-env.test.mjs',
   'scripts/front-door-links.test.mjs',

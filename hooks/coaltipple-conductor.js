@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-let rootWalk = null; // the shared walk, a sibling copy; a missing file leaves null and no project config is read (a project file can only lower a key, so leaving it unread never raises one)
+let rootWalk = null; // the shared walk, a sibling copy; a missing file leaves null and no project config is read: the hook then uses your own settings and the defaults
 try { rootWalk = require('./project-root.cjs'); } catch {}
 
 // --- config cascade (BOM- and comment-tolerant, cached): GLOBAL then PROJECT ---
@@ -226,10 +226,10 @@ function readCfgFile(file, root) {
 }
 // SAFER-VALUE-WINS (hooks-safety.md §9): a project .coaltipple.json arrives WITH A
 // CLONED REPO -- untrusted. Only the keys THIS hook actually reads+branches on need the
-// clamp (mode gates routingOff below; updateMode gates the self-update nudge) --
+// clamp (mode and enableRouting/routing gate routingOff below; disableRouting gates the switch-off list in main(); updateMode gates the self-update nudge) --
 // fableConsent is agent-executed / never read by this hook, so its clamp lives only in
 // scripts/lib/config-load.mjs (used by configure.mjs --list), not duplicated here dead.
-// Index 0 = safest. Keep in sync with config-load.mjs's SAFER_ENUM (same ordering rationale).
+// Index 0 = safest. Keep in sync with config-load.mjs's SAFER_ENUM for these two keys (same ordering rationale); the other ordered keys there are read by the agent only.
 const SAFER_ENUM = { mode: ['off', 'delegation', 'escalation', 'auto'], updateMode: ['off', 'remind', 'ask', 'auto'] };
 // hooks-safety.md §9 (corrected 2026-07-27): an ABSENT global is the SCHEMA DEFAULT,
 // not "nothing to clamp" -- matches config-load.mjs's SCHEMA_DEFAULT_ENUM (mode's default
@@ -288,7 +288,10 @@ function loadCfg() {
     }
     for (const key of SAFER_LOWER_ONLY) {
       if (project[key] === undefined) continue;
-      merged[key] = !(project[key] === false || (global && global[key] === false)); // a project may turn routing off, never back on
+      merged[key] = !(project[key] === false || (global && global[key] === false)); // either file may turn the switch off; a project value never turns it back on
+    }
+    if (project.disableRouting !== undefined) { // the user's switch-offs stay, a project adds its own, a project value that is not a list adds nothing; keep in sync with config-load.mjs's SAFER_UNION
+      merged.disableRouting = [...new Set([global, project].flatMap((c) => (c && Array.isArray(c.disableRouting) ? c.disableRouting : [])))];
     }
   }
   _cfg = merged;
@@ -569,7 +572,7 @@ function main() {
   const cfg = loadCfg();
   if (routingOff(cfg)) return;
   const disabled = cfg && cfg.disableRouting;
-  if (Array.isArray(disabled) && disabled.includes('all')) return;
+  if (Array.isArray(disabled) && disabled.some((d) => typeof d === 'string' && d.toLowerCase() === 'all')) return; // a hand-written "ALL" switches off too
 
   let input = {};
   // Guard the parse result: valid JSON that is NOT a plain object (null, a number,

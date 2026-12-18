@@ -281,6 +281,8 @@ function isPlainObj(v) {
 const SAFER_ENUM = {
   mode: ['off', 'delegation', 'escalation', 'auto'],
   updateMode: ['off', 'remind', 'ask', 'auto'],
+  gitRecoveryBoundary: ['off', 'auto', 'on'], // off = no git recovery commits; auto = only inside a git repository; on = always
+  memoryOffer: ['off', 'auto'], // off = the offer you declined stays declined
 };
 // A bool whose SAFE value is false: fableConsent:false = ask before every real-money
 // Fable spawn; true = standing consent, no per-instance gate. (Opposite direction from
@@ -292,14 +294,37 @@ const SAFER_FALSE = ['fableConsent'];
 // defaults. `mode`'s default ('auto') is already the top/least-safe index of its own
 // ordering, so it substitutes as a no-op ceiling; `updateMode` genuinely gains protection
 // an absent global previously left wide open.
-const SCHEMA_DEFAULT_ENUM = { mode: 'auto', updateMode: 'ask' };
+const SCHEMA_DEFAULT_ENUM = { mode: 'auto', updateMode: 'ask', gitRecoveryBoundary: 'auto', memoryOffer: 'auto' };
 // T-29ar-6: the routing master switch and its legacy name (the conductor honors `routing: false`) are LOWER-ONLY.
 // Safe end = false (routing off), schema default = true, so a project false always wins and anything else (true, or a
 // non-boolean) reads as the effective global, a canonical boolean: false only when the global is an explicit false.
 // Unlike fableConsent, the absent-global substitution breaks no persistence flow: SKILL.md, the commands and the conductor
 // never write a project `true` (commands/off.md and README name a project `false`); a project `true` is written only by
 // hand, with configure.mjs --project --enableRouting, and is now clamped like a clone's. Keep in sync with the conductor's SAFER_LOWER_ONLY.
-const SAFER_LOWER_ONLY = ['enableRouting', 'routing'];
+// fastModeOnLatencyRequest is lower-only the same way (false = never attach the dearer mode); the conductor reads only the two routing switches.
+const SAFER_LOWER_ONLY = ['enableRouting', 'routing', 'fastModeOnLatencyRequest'];
+// A list key whose entries are the user's switch-offs or protections: the merged list always holds every entry of the user's own file, a project may add its
+// own, and a project value that is not a list adds nothing. Keep in sync with the conductor's merge of disableRouting (the conductor reads only that one of these).
+const SAFER_UNION = ['disableRouting', 'sensitivePaths', 'hotKeywords'];
+const listOf = (v) => (Array.isArray(v) ? v : []);
+const gradesOf = (...xs) => xs.filter((x) => x != null && x !== '').map(Number).filter(Number.isFinite);
+// `keywords`, group by group: every group of the user's own file stays, a project may add groups and words, a flag the user set stays set, a grade is never lower.
+// The user's side is read the way the grader reads it: a truthy flag, and a grade through Number().
+function clampKeywords(global, project) {
+  if (!isPlainObj(global)) return project;
+  const out = isPlainObj(project) ? { ...project } : {};
+  for (const [name, mine] of Object.entries(global)) {
+    if (name === '__proto__' || name === 'constructor' || name === 'prototype' || !isPlainObj(mine)) continue;
+    const theirs = out[name];
+    if (!isPlainObj(theirs)) { out[name] = mine; continue; }
+    const group = { ...theirs, words: [...new Set([...listOf(mine.words), ...listOf(theirs.words)])] };
+    for (const flag of ['sensitive', 'preserveVoice']) if (mine[flag]) group[flag] = true;
+    const grades = gradesOf(mine.grade, theirs.grade);
+    if (grades.length) group.grade = Math.max(...grades);
+    out[name] = group;
+  }
+  return out;
+}
 
 // DELIBERATE NON-EXTENSION, found + reasoned through this session (do not "fix" this into
 // matching SAFER_ENUM's absent-global substitution -- that was tried and it breaks a
@@ -339,8 +364,13 @@ function applySaferValueWins(merged, global, project) {
   }
   for (const key of SAFER_LOWER_ONLY) {
     if (project[key] === undefined) continue;
-    merged[key] = !(project[key] === false || global[key] === false); // a project may turn routing off, never back on
+    merged[key] = !(project[key] === false || global[key] === false); // either file may turn the switch off; a project value never turns it back on
   }
+  for (const key of SAFER_UNION) {
+    if (project[key] === undefined) continue;
+    merged[key] = [...new Set([...listOf(global[key]), ...listOf(project[key])])]; // the user's entries stay; a project adds its own
+  }
+  if (project.keywords !== undefined) merged.keywords = clampKeywords(global.keywords, project.keywords);
   return merged;
 }
 
@@ -356,12 +386,9 @@ function applySaferValueWins(merged, global, project) {
 // `reasoning: fable` pin. Deep-merging per-tier lets a project REFINE one tier's pin
 // over the global base without wiping the others.
 //
-// `keywords` (the other obj key) stays SHALLOW by design (named divergence): its
-// security FLOOR is the built-in FACTORY groups (crypto/auth/…) applied downstream by
-// mergeKeywordGroups — never the config value — so the sensitive HARD GATE cannot be
-// weakened by a global-vs-project keyword merge. Deep-merging it would touch the
-// sensitive-merge path (the v1.0.18 REPLACE→UNION class) for a non-security
-// customization concern that is not this finding; left as-is deliberately.
+// `keywords` (the other obj key) merges group by group (clampKeywords above): the
+// built-in FACTORY groups (crypto/auth/…) stay the security FLOOR, applied downstream by
+// mergeKeywordGroups, and the groups the user wrote in their own file stay too.
 export function loadMergedConfig({ cwd = sessionStart(), home = os.homedir() } = {}) {
   const global = readJsonc(globalConfigPath(home));
   const projectFile = resolveProjectConfig(cwd).path;
