@@ -69,6 +69,9 @@ jobs:
         if: hashFiles('scripts/test.mjs') != ''
         run: |
           mkdir -p coverage
+          # This step starts test files itself, beside scripts/test.mjs: like that runner, it hands them no GIT_ name.
+          # canon departure: the canon template's coverage.yml has no such line; this room carries it until the canon takes it.
+          unset $(env | cut -d= -f1 | grep -i '^GIT_')
           node --test --experimental-test-coverage \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \

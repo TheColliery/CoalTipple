@@ -24,10 +24,12 @@ import { readConfigBounded } from './lib/config-bound.mjs';
 import { physicalForCreate } from './lib/physical-path.mjs';
 import { buildFloorRanking, writeRankingAtomic, loadRanking } from './lib/classify.mjs';
 import { globalConfigPath, projectConfigPath, projectWriteTarget, moveLegacyAside, writeConfigAtomic, containedProjectPath, globalStateDir, oldGlobalStateDir, projectStateDir, findGitRoot } from './lib/config-load.mjs';
+import { physical as realFolder, isInside, ownedByRunner } from './lib/project-root.cjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skillSrc = path.join(repo, 'skills', 'coaltipple');
 const conductorSrc = path.join(repo, 'hooks', 'coaltipple-conductor.js');
+const rootWalkSrc = path.join(repo, 'hooks', 'project-root.cjs'); // the file the conductor loads from beside itself
 const factoryCfg = path.join(repo, 'platform-configs', '.coaltipple.json');
 const claudeGlobalDir = path.join(os.homedir(), '.claude'); // the global skills dir's parent
 
@@ -594,7 +596,9 @@ function seedConductorCopy(projectRoot) {
     const hookFile = path.join(hookDir, 'coaltipple-conductor.js');
     if (containedProjectPath(projectRoot, hookFile) === null) { refuseLinked('conductor copy', hookFile); return; }
     fs.mkdirSync(hookDir, { recursive: true });
-    if (containedProjectPath(projectRoot, hookFile) === null) { refuseLinked('conductor copy', hookFile); return; }
+    const walkFile = path.join(hookDir, 'project-root.cjs');
+    for (const f of [walkFile, hookFile]) if (containedProjectPath(projectRoot, f) === null) { refuseLinked('conductor copy', f); return; }
+    writeConfigAtomic(walkFile, fs.readFileSync(rootWalkSrc)); // first: the conductor never lands without it
     writeConfigAtomic(hookFile, fs.readFileSync(conductorSrc));
     console.log(`  refreshed conductor -> ${hookFile}`);
   } catch (e) { console.warn(`  [warn] conductor: ${e.message}`); process.exitCode = 1; }
@@ -607,7 +611,10 @@ function seedConductorCopy(projectRoot) {
 // named-agent target keeps the cwd default (its skills dir already sits under cwd).
 function pathTargetRoot(dest) {
   const gitRoot = findGitRoot(dest);
-  return fs.existsSync(path.join(gitRoot, '.git')) ? gitRoot : path.dirname(dest);
+  const git = path.join(gitRoot, '.git');
+  // The walk gives its start folder's own .git a pass; dest is a target, not a session start, so outside home its .git must be yours.
+  const counts = fs.existsSync(git) && (realFolder(gitRoot) !== realFolder(dest) || isInside(realFolder(dest), realFolder(os.homedir())) || ownedByRunner(gitRoot, git));
+  return counts ? gitRoot : path.dirname(dest);
 }
 
 // 29ah: the folder goes only on a verdict that proves it ours (a record, or an empty folder); a byte match never authorizes a delete.

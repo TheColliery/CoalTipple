@@ -2,6 +2,23 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [1.8.25] - 2026-12-18
+
+a .git above the start folder counts only when it is yours
+
+### Security
+- Outside your home folder, a folder above the one a session starts in no longer decides the project folder, its config or its state unless you own it. Affected: from v1.0.0 through v1.8.24; fixed in v1.8.25.
+  - A `.git` above the start folder counts only when you own both that folder and the `.git`. On Windows no owner can be read, so none counts there: a session started below a repository's top folder no longer reads that repository's config or keeps its state there.
+  - To use them, start the session at the repository's top folder, the one with the `.git`. On macOS and Linux a repository you own still counts from its subfolders.
+  - A config file in the folder you opened is not read when a `.git` that counts sits above it. Move it to the folder with that `.git`, or run `git init` in the folder you opened.
+  - Outside your home folder, the session prints one `NOT READ:` line at its start when this changes the folder it uses. It appears at session start only, never per prompt, and not at all while routing is off.
+  - What a person loses where this applies: the project config (`.claude/coal/coaltipple.json` and the other paths listed under Configure) and the project state folder `.claude/.coaltipple/`.
+- The installer, given a path outside your home folder, puts its project files in that path's parent folder, unless a `.git` you own marks a repository above the path or in the path's own folder. On Windows no `.git` outside your home folder is yours, so the parent folder is always used there. To keep a repository's top folder as the project folder, give the installer a path inside your home folder; where you run the command does not decide it.
+- The agent's own instruction in `skills/coaltipple/SKILL.md` now states the same project-folder rule, so settings that only the agent reads come from the same folder. This is an instruction the agent follows, not a check the plugin makes. Measured on the maintainer's Windows machine, a session started in a folder below a repository whose config set a value only the agent reads (outside the home folder): in 20 of 20 rounds (two models, 5 rounds each, with the plugin's hooks on and off) the agent did not take that setting. The earlier wording gave the same answer in 2 of 2 rounds there, so these rounds show the new instruction holds, not that the earlier one failed.
+
+### Changed
+- The test runner and two canon test files were brought up to the house canon. No user-visible behaviour changes.
+
 ## [1.8.24] - 2026-12-17
 
 the words auth and security mark a task sensitive

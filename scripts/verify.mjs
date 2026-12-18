@@ -6,6 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 // NODE BUILTINS ONLY at the top level (node/runtime.md section 1): every scripts/lib/ import below is dynamic, inside the check that uses it,
@@ -288,6 +289,19 @@ try {
     else fail(`${file} no longer imports projectWriteTarget from config-load.mjs — project-config write target DRIFTED from config-load (the SSoT)`);
   }
 } catch (e) { fail(`config-path sync: ${e.message}`); }
+
+// The project-root walk is shared with the sibling repositories and copied by blob id, never edited here. It is named .cjs, not .js as at its
+// source, because a copy sits where a user's "type": "module" package.json would load a .js file as ESM.
+console.log('project-root walk (every copy is the shared blob):');
+try {
+  const BLOB = '4dadee89b4af21d5641769d3f355dc790b104814';
+  for (const dir of [['scripts', 'lib'], ['hooks'], ['plugin', 'hooks']]) {
+    const rel = [...dir, 'project-root.cjs'];
+    const body = fs.readFileSync(path.join(repo, ...rel));
+    if (createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex') === BLOB) ok(`${rel.join('/')} is the shared blob`);
+    else fail(`${rel.join('/')} is not the shared blob ${BLOB} -- copy the file again, never edit it here`);
+  }
+} catch (e) { fail(`project-root walk: ${e.message}`); }
 
 // E2-4 class (14a, hooks-safety.md section 10): the conductor INLINES scripts/lib/contain.mjs's containment block (Phoenix #9: the hook cannot import), and both
 // project writers must route their paths through containedProjectPath. A drifted copy or a writer that stops importing the helper reads green everywhere else.

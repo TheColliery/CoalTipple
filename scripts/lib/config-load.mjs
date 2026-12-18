@@ -26,6 +26,7 @@ import { parseJsonc } from './jsonc.mjs';
 import { readConfigBounded } from './config-bound.mjs';
 import { containedPath } from './contain.mjs';
 import { refuseIfReadOnly } from './readonly-refusal.mjs'; // T-29mj-2: a target with no write bit is refused by name before any temp file exists
+import { findMarkedRoot } from './project-root.cjs';
 import { renameWithRetry } from './rename-retry.mjs'; // the one bounded rename retry (also used by classify.mjs writeRankingAtomic)
 
 // Read one JSONC file into an object. Returns {} for any failure mode
@@ -58,21 +59,15 @@ export function globalConfigPath(home = os.homedir()) {
   return path.join(claudeBaseDir(home), '.coaltipple.json');
 }
 
-// Walk up from startDir for a `.git`, returning the git root; fall back to startDir
-// when none is found (git is OPTIONAL — a non-git project still resolves to its own
-// dir). Anchors the PROJECT config/state at the git root so a subdir cwd reads the
-// SAME file the conductor + configure do (they each inline an identical copy — Phoenix
-// #9 keeps the hook standalone; verify.mjs's config-path-sync gate guards the project-config
-// PATH SEGMENTS, not the function body).
-// Keep this logic byte-identical to the conductor's + configure's inlined copies.
-export function findGitRoot(startDir = process.cwd()) {
-  let dir = path.resolve(startDir);
-  while (true) {
-    if (fs.existsSync(path.join(dir, '.git'))) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) return startDir;
-    dir = parent;
-  }
+// Where the session started: CLAUDE_PROJECT_DIR where the host sets it, else the working folder.
+export const sessionStart = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+
+// The project root, from the one shared walk (project-root.cjs): inside home the nearest .git, stopping at home; outside home
+// only a .git of the start folder, or one above it that is yours. Nothing found: the start folder itself. git is OPTIONAL.
+// The conductor inlines this same pair over its own copy of the walk (verify.mjs holds the copies byte-equal).
+const hasGit = (dir) => fs.existsSync(path.join(dir, '.git'));
+export function findGitRoot(startDir = sessionStart(), home = os.homedir()) {
+  return findMarkedRoot(startDir, home, hasGit) || startDir;
 }
 // Namespace campaign (#69+#39, owner-designated 2026-08-08). Per-project config
 // lives under an agent dir, never bare at the project root. THE READ ORDER IS A
@@ -105,14 +100,14 @@ export const AGENT_DIR_ORDER = ['.claude', '.agents', '.gemini'];
 // infer "legacy = the tail of projectConfigCandidates" by position -- configure.mjs's
 // projectWriteTarget did exactly that, and growing the walk by one entry would have turned
 // LEGACY-1 into a write target. projectConfigCandidates below is built FROM this list.
-export function projectLegacyPaths(cwd = process.cwd()) {
+export function projectLegacyPaths(cwd = sessionStart()) {
   const root = findGitRoot(cwd);
   return [
     path.join(root, '.claude', '.coaltipple.json'), // LEGACY-1: CT's own pre-campaign shape
     path.join(root, '.coaltipple.json'), // LEGACY-2 (UMB-133): the bare root dotfile -- what a user reasonably writes; never a candidate until now
   ];
 }
-export function projectConfigCandidates(cwd = process.cwd()) {
+export function projectConfigCandidates(cwd = sessionStart()) {
   const root = findGitRoot(cwd);
   const candidates = AGENT_DIR_ORDER.map((d) => path.join(root, d, 'coal', 'coaltipple.json'));
   return candidates.concat(projectLegacyPaths(cwd)); // LEGACY, always last
@@ -123,7 +118,7 @@ export function projectConfigCandidates(cwd = process.cwd()) {
 export function containedProjectPath(cwd, target) {
   return containedPath(findGitRoot(cwd), target);
 }
-export function resolveProjectConfig(cwd = process.cwd()) {
+export function resolveProjectConfig(cwd = sessionStart()) {
   const root = findGitRoot(cwd);
   const refused = [];
   for (const c of projectConfigCandidates(cwd)) {
@@ -134,7 +129,7 @@ export function resolveProjectConfig(cwd = process.cwd()) {
 }
 // The path a READ resolves, else the own-dir default (the read AND write target) when nothing exists. null = nothing readable AND the default itself is
 // refused (a link redirects it): there is no safe path to hand back, and no caller may invent one.
-export function projectConfigPath(cwd = process.cwd()) {
+export function projectConfigPath(cwd = sessionStart()) {
   const found = resolveProjectConfig(cwd).path;
   if (found) return found;
   const own = projectConfigCandidates(cwd)[0];
@@ -149,7 +144,7 @@ export function projectConfigPath(cwd = process.cwd()) {
 //   target        the canonical write path
 //   legacyToRemove  the legacy a READ would have resolved (first existing) -- the migration SEED
 //   legacyAlso      any further existing legacy
-export function projectWriteTarget(cwd = process.cwd()) {
+export function projectWriteTarget(cwd = sessionStart()) {
   const legacy = projectLegacyPaths(cwd);
   const newCandidates = projectConfigCandidates(cwd).filter((c) => !legacy.includes(c));
   // lstat, not existsSync: a dangling link IS an entry a write would follow, so it counts as existing here and the writer then REFUSES it (containedProjectPath)
@@ -263,7 +258,7 @@ export function globalStateDir(home = os.homedir()) {
 export function oldGlobalStateDir(home = os.homedir()) {
   return path.join(claudeBaseDir(home), '.coaltipple');
 }
-export function projectStateDir(cwd = process.cwd()) {
+export function projectStateDir(cwd = sessionStart()) {
   return path.join(findGitRoot(cwd), '.claude', '.coaltipple');
 }
 
@@ -367,7 +362,7 @@ function applySaferValueWins(merged, global, project) {
 // weakened by a global-vs-project keyword merge. Deep-merging it would touch the
 // sensitive-merge path (the v1.0.18 REPLACE→UNION class) for a non-security
 // customization concern that is not this finding; left as-is deliberately.
-export function loadMergedConfig({ cwd = process.cwd(), home = os.homedir() } = {}) {
+export function loadMergedConfig({ cwd = sessionStart(), home = os.homedir() } = {}) {
   const global = readJsonc(globalConfigPath(home));
   const projectFile = resolveProjectConfig(cwd).path;
   const project = projectFile ? readJsonc(projectFile, findGitRoot(cwd)) : {};

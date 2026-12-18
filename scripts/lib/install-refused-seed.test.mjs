@@ -11,10 +11,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { sandboxEnv } from './test-env.mjs';
 import { gitEnv } from './git-env.mjs';
 
 const INSTALL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'install.mjs');
+const { preloadOptions, withOptions } = createRequire(import.meta.url)('./owner-stand-in.cjs');
 const TRUNCATED = '{"stateSchema":1,"targets":{ TRUNCATED';
 const OTHER = '// a conductor copy of other bytes\n';
 
@@ -36,6 +38,8 @@ function sandbox(t) {
     conductor: path.join(proj, '.claude', '.coaltipple', 'hooks', 'coaltipple-conductor.js'),
   };
 }
+// Outside the made-up home a .git above the start folder counts only when the runner owns it, and Windows reports no owner: the cells that seed at that root stand one in.
+const ownedEnv = (sb) => ({ NODE_OPTIONS: withOptions(process.env, preloadOptions(sb.root)).NODE_OPTIONS });
 const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 
 function run(sb, args, { preload, env = {} } = {}) {
@@ -119,7 +123,7 @@ test('a folder kept beside an UNREADABLE record names that record as the cause, 
   put(path.join(sb.dest, 'coaltipple', 'mine.txt'), 'my own file\n');
   put(sb.record, TRUNCATED);
   for (const args of [[sb.dest], ['--uninstall', sb.dest]]) {
-    const r = run(sb, args);
+    const r = run(sb, args, { env: ownedEnv(sb) });
     assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
     assert.match(r.stderr, /\[kept\]/);
     assert.ok(r.stderr.includes(sb.record), `the record path is named: ${r.stderr}`);
@@ -143,7 +147,7 @@ test('KEEP path: a folder CoalTipple cannot prove it wrote is kept, exits 1, and
   const sb = sandbox(t);
   const mine = path.join(sb.dest, 'coaltipple', 'mine.txt');
   put(mine, 'my own file\n');
-  const r = run(sb, [sb.dest]);
+  const r = run(sb, [sb.dest], { env: ownedEnv(sb) });
   assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
   assert.match(r.stderr, /\[kept\]/);
   assert.equal(fs.readFileSync(mine, 'utf8'), 'my own file\n');
