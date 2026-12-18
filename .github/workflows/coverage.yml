@@ -69,6 +69,8 @@ jobs:
         if: hashFiles('scripts/test.mjs') != ''
         run: |
           mkdir -p coverage
+          # This step starts test files itself, beside scripts/test.mjs: like that runner, it hands them no GIT_ name.
+          unset $(env | cut -d= -f1 | grep -i '^GIT_')
           node --test --experimental-test-coverage \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \
