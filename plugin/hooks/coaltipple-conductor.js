@@ -6,12 +6,13 @@
 // complexity hint on a hot keyword.
 // The MODEL performs the actual spawn/route (a hook cannot) and self-heals the
 // model ranking via the coaltipple skill. This file only advises.
-// Self-contained / standalone-portable (Phoenix #9): no imports from scripts/.
+// Standalone-portable (Phoenix #9): no imports from scripts/. It needs one sibling file, project-root.cjs; without it the hook still runs and reads no project config.
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { findMarkedRoot, physical: realFolder, isInside } = require('./project-root.cjs'); // the shared walk, a sibling copy
+let rootWalk = null; // the shared walk, a sibling copy; a missing file leaves null and no project config is read (a project file can only lower a key, so leaving it unread never raises one)
+try { rootWalk = require('./project-root.cjs'); } catch {}
 
 // --- config cascade (BOM- and comment-tolerant, cached): GLOBAL then PROJECT ---
 //   GLOBAL  = <home>/.claude/.coaltipple.json   the user's defaults for ALL projects
@@ -30,7 +31,8 @@ const { findMarkedRoot, physical: realFolder, isInside } = require('./project-ro
 const sessionStart = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const hasGit = (dir) => fs.existsSync(path.join(dir, '.git'));
 function findGitRoot(startDir) {
-  return findMarkedRoot(startDir, os.homedir(), hasGit) || startDir;
+  if (!rootWalk) return null;
+  return rootWalk.findMarkedRoot(startDir, os.homedir(), hasGit) || startDir;
 }
 // Link class (hooks-safety.md section 10): the project's tool-owned paths arrive with a CLONED repo, so a link (junction/symlink) anywhere between the
 // project root and a candidate could make this hook READ a stranger's file from outside the project. containedPath proves no link redirects a candidate (both
@@ -75,6 +77,7 @@ function containedPath(projectRoot, target) {
 const AGENT_DIR_ORDER = ['.claude', '.agents', '.gemini'];
 function projectConfigCandidates(cwd) {
   const root = findGitRoot(cwd);
+  if (root === null) return [];
   const candidates = AGENT_DIR_ORDER.map((d) => path.join(root, d, 'coal', 'coaltipple.json'));
   candidates.push(path.join(root, '.claude', '.coaltipple.json')); // LEGACY-1
   candidates.push(path.join(root, '.coaltipple.json')); // LEGACY-2, always last
@@ -521,6 +524,7 @@ function projectConfigNotices() {
     if (globalReason) {
       lines.push(`[CoalTipple] UNREADABLE: ${globalPath} exists but is not a readable config (${globalReason}); it was skipped — canonical = ${globalPath}`);
     }
+    if (root === null) return lines; // no helper file, so no project folder: nothing project-side to name
     // A candidate the containment check REFUSED (the walk skipped it as if absent) is named, so a link
     // planted in a cloned repo is never silently walked past. Only a candidate that exists as an entry counts:
     // a path through a link with nothing behind it is the same as no file and stays silent.
@@ -550,6 +554,8 @@ function rootNotice() {
   try {
     const start = sessionStart();
     const home = os.homedir();
+    if (!rootWalk) return null;
+    const { findMarkedRoot, physical: realFolder, isInside } = rootWalk;
     if (isInside(realFolder(start), realFolder(home))) return null;
     const old = findMarkedRoot(start, home, hasGit, true); // where the walk went with no owner check
     if (!old) return null;
