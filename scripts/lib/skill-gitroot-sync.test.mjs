@@ -26,7 +26,7 @@ function skillRule(file) {
 // What each text must say, as one pattern per text: the README's words and the SKILL's words differ, the five facts do not.
 const FACTS = [
   ['the start folder is where the session was opened', /^\*\*`<gitroot>`\*\* is the session's start folder/i, /start folder \(the folder this session was opened in\)/i],
-  ['inside home the search stops at home', /The search never goes above your home folder/i, /inside the user's home folder[^;]*never above home/i],
+  ['inside home the search stops at home', /A search that starts inside your home folder never goes above it/i, /inside the user's home folder[^;]*never above home/i],
   ['above the start folder a .git counts only when you own it', /counts only when you own it: you must own both that folder and its `\.git`/i, /above it whose `\.git` you can confirm[^;]*owns together with the folder/i],
   ['on Windows no owner can be read, so nothing above counts', /On Windows no owner can be read/i, /on Windows you cannot, so none above counts/i],
   ['when no .git counts the start folder is the project folder', /The start folder's own `\.git` always counts/i, /`<gitroot>` is the start folder itself[^.]*never one above it/i],
