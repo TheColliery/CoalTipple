@@ -141,7 +141,7 @@ test('project config anchors at the GIT ROOT, not raw cwd — a subdir cwd reads
   // Build <root>/.git + <root>/.claude/.coaltipple.json, then resolve from a nested subdir.
   // Before the fix, projectConfigPath used raw cwd -> a subdir read a DIFFERENT (absent) file
   // than the conductor/configure (which use findGitRoot), so per-project overrides mis-applied.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-gitroot-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-gitroot-')));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-h-'));
   try {
     fs.mkdirSync(path.join(root, '.git'), { recursive: true });

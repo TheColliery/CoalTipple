@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { findMarkedRoot, physical: realFolder, isInside } = require('./project-root.cjs'); // the shared walk, a sibling copy
 
 // --- config cascade (BOM- and comment-tolerant, cached): GLOBAL then PROJECT ---
 //   GLOBAL  = <home>/.claude/.coaltipple.json   the user's defaults for ALL projects
@@ -22,18 +23,14 @@ const os = require('os');
 // file may be missing/corrupt — each is read in isolation and contributes nothing
 // on failure, so the merge always yields the best available config (never throws).
 // Inlined (not imported) to keep the hook standalone-portable (Phoenix #9).
-// Keep findGitRoot byte-identical to scripts/lib/config-load.mjs.
+// findGitRoot asks the shared walk the same question scripts/lib/config-load.mjs asks.
 // The read-order WALK below must stay in sync with config-load.mjs's
 // projectConfigCandidates -- not just findGitRoot's own body (verify.mjs's
 // config-path-sync gate guards the project-config PATH SEGMENTS, not the function body).
+const sessionStart = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const hasGit = (dir) => fs.existsSync(path.join(dir, '.git'));
 function findGitRoot(startDir) {
-  let dir = path.resolve(startDir);
-  while (true) {
-    if (fs.existsSync(path.join(dir, '.git'))) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) return startDir;
-    dir = parent;
-  }
+  return findMarkedRoot(startDir, os.homedir(), hasGit) || startDir;
 }
 // Link class (hooks-safety.md section 10): the project's tool-owned paths arrive with a CLONED repo, so a link (junction/symlink) anywhere between the
 // project root and a candidate could make this hook READ a stranger's file from outside the project. containedPath proves no link redirects a candidate (both
@@ -268,7 +265,7 @@ function loadCfg() {
   // (candidateIsPresent above), so the two differ on them. -- an existing-but-corrupt file still stops the walk there and
   // contributes nothing (readCfgFile's cfg is null), it does NOT fall through to
   // a lower-priority candidate's real content.
-  const root = findGitRoot(process.cwd()); // idempotent: projectConfigCandidates(root) resolves the same root
+  const root = findGitRoot(sessionStart()); // idempotent: projectConfigCandidates(root) resolves the same root
   const candidates = projectConfigCandidates(root);
   // A candidate whose chain holds a link is skipped as if it did not exist (never read); the first contained, EXISTING candidate wins.
   const hitIdx = candidates.findIndex((c) => containedPath(root, c) !== null && candidateIsPresent(c));
@@ -546,6 +543,22 @@ function projectConfigNotices() {
   return lines;
 }
 
+// SessionStart only, outside home only: a .git above the start folder that used to mark the project and no longer does is named
+// once, with what to do. Folder names come from disk, so each is made one line.
+const oneLine = (p) => p.replace(/[\x00-\x1f\x7f-\x9f\u{2028}\u{2029}]/gu, '?');
+function rootNotice() {
+  try {
+    const start = sessionStart();
+    const home = os.homedir();
+    if (isInside(realFolder(start), realFolder(home))) return null;
+    const old = findMarkedRoot(start, home, hasGit, true); // where the walk went with no owner check
+    if (!old) return null;
+    const root = findGitRoot(start);
+    if (realFolder(old) === realFolder(root)) return null;
+    return `[CoalTipple] NOT READ: ${oneLine(old)} has a .git but could not be confirmed as yours, so no config is read from it; the project folder is now ${oneLine(root)}. If ${oneLine(old)} is your project, start the session in it.`;
+  } catch { return null; }
+}
+
 function main() {
   const cfg = loadCfg();
   if (routingOff(cfg)) return;
@@ -601,6 +614,8 @@ function main() {
   // is updateMode:"off". The per-prompt forcer (UserPromptSubmit, above) is untouched.
   let out = contract(cfg);
   for (const n of projectConfigNotices()) out += '\n' + n; // LEGACY hit / IGNORED non-candidates, SessionStart only
+  const moved = rootNotice();
+  if (moved) out += '\n' + moved;
   let updateMode = 'ask';
   let updateCheckDays = 14;
   if (cfg && typeof cfg.updateMode === 'string') {

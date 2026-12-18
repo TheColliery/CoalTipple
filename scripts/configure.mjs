@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
-import { loadMergedConfig, globalConfigPath, projectConfigPath, projectWriteTarget, moveLegacyAside, writeConfigAtomic, containedProjectPath, findGitRoot } from './lib/config-load.mjs';
+import { loadMergedConfig, globalConfigPath, projectConfigPath, projectWriteTarget, moveLegacyAside, writeConfigAtomic, containedProjectPath, findGitRoot, sessionStart } from './lib/config-load.mjs';
 import { stripJsonc } from './lib/jsonc.mjs';
 import { readConfigBounded, MAX_CONFIG_BYTES } from './lib/config-bound.mjs';
 import { retireSeededLegacy } from './lib/legacy-backup.mjs';
@@ -169,8 +169,8 @@ function main() {
   // Target selection: GLOBAL by default; --project/-p writes the per-project override.
   const toProject = args.includes('--project') || args.includes('-p');
   const globalPath = globalConfigPath();
-  const projectReadPath = projectConfigPath(process.cwd()); // display/read target -- whichever candidate a READ would resolve
-  const writeTarget = projectWriteTarget(process.cwd());
+  const projectReadPath = projectConfigPath(sessionStart()); // display/read target -- whichever candidate a READ would resolve
+  const writeTarget = projectWriteTarget(sessionStart());
   const configPath = toProject ? writeTarget.target : globalPath;
 
   // Pure --list (no setting flags): show the MERGED effective config and stop.
@@ -241,7 +241,7 @@ function main() {
   // root and the config (or a legacy file this run would read, rename or delete) could send a read or a write OUTSIDE the project. Check every project-side path
   // BEFORE anything is read or created; a refused path stops the whole run with nothing written (a CLI fails loud: stderr + exit 1).
   if (toProject) {
-    const refused = [writeTarget.target, writeTarget.legacyToRemove, ...writeTarget.legacyAlso].filter(Boolean).filter((q) => containedProjectPath(process.cwd(), q) === null);
+    const refused = [writeTarget.target, writeTarget.legacyToRemove, ...writeTarget.legacyAlso].filter(Boolean).filter((q) => containedProjectPath(sessionStart(), q) === null);
     if (refused.length) {
       for (const q of refused) console.error(`Error: refused to touch ${q}: it, or a folder above it inside the project, is a link/junction (or cannot be resolved), so a read or write there could reach outside the project. Nothing was read or written. Replace the link with a real folder to proceed.`);
       process.exitCode = 1; return;
@@ -258,7 +258,7 @@ function main() {
   // project) -> seed from factory, unchanged from before.
   // 29nn (T): a project file is read with the project root, so a link swapped in after the containment check above is refused at the open (ECHANGED/ELINK) and
   // the run stops with nothing written; the global config (and the factory template) take no root.
-  const readRoot = toProject ? findGitRoot(process.cwd()) : null;
+  const readRoot = toProject ? findGitRoot(sessionStart()) : null;
   let text;
   let seededFrom = null; // the legacy file whose contents this run actually read into the target
   let seedSnapshot = null; // 29mj: the text the seeding read returned, BEFORE the BOM strip below; the backup is compared with it after the move
@@ -332,7 +332,7 @@ function main() {
     // only after that succeeds do we best-effort drop the legacy one -- a failed
     // delete never undoes a successful write (CoalWash's writeUpdateStamp idiom).
     if (toProject) {
-      const ceilingDir = path.dirname(findGitRoot(process.cwd())); // the folder the git probe is never allowed to walk up into
+      const ceilingDir = path.dirname(findGitRoot(sessionStart())); // the folder the git probe is never allowed to walk up into
       for (const legacy of [writeTarget.legacyToRemove, ...writeTarget.legacyAlso]) {
         if (!legacy) continue;
         try {

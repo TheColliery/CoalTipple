@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { projectConfigCandidates, projectConfigPath } from './config-load.mjs';
+import { createRequire } from 'node:module';
 import { sandboxEnv } from './test-env.mjs';
 const SPAWN_TIMEOUT_MS = 30000; // every test spawn is bounded (testing.md: a finite clock); icacls on a temp file (Windows only), normally well under 5 s
 
@@ -25,6 +26,7 @@ function run(input, cwd, home) {
   const env = sandboxEnv(home || EMPTY_HOME); // TEMP/TMP/TMPDIR follow the sandbox, the host's CLAUDE_* are dropped (hooks-safety.md section 7)
   return spawnSync(process.execPath, [HOOK], { input: stdin, cwd, env, encoding: 'utf8', timeout: 20000 });
 }
+const { preloadOptions, withOptions } = createRequire(import.meta.url)('./owner-stand-in.cjs');
 const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ct-hook-'));
 const mkHomeGlobal = (cfg) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-home-'));
@@ -445,7 +447,9 @@ test('UMB-133 the probe is anchored at the GIT ROOT, not the cwd: a subdir sessi
   const p = proj(t, { '.coaltipple.json': { language: 'th' }, 'coal/coaltipple.json': {} });
   const sub = path.join(p.dir, 'src', 'deep');
   fs.mkdirSync(sub, { recursive: true });
-  const r = session(p, sub);
+  // Outside the made-up home a .git above the start folder counts only when the runner owns it, and Windows reports no owner: this cell stands one in.
+  const env = withOptions(sandboxEnv(p.home), preloadOptions(p.home));
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart' }), cwd: sub, env, encoding: 'utf8', timeout: 20000 });
   assert.equal(r.status, 0);
   assert.match(r.stdout, /Respond to the user in Thai/);
   assert.equal(lines(r.stdout, 'LEGACY').length, 1);
