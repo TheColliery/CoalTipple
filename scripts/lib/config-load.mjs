@@ -377,15 +377,33 @@ function projectEntryResolved(root, entry) {
 // A project entry holding a ".." segment (split on / and \) is not counted. Its notice is one line that quotes the entry and its straight spelling with JSON.stringify, so a newline or a
 // control character in an entry cannot start a second line. The caller prints the lines (config-load itself stays silent): loadMergedConfig({ notices }) fills the array the caller passes.
 const hasDotDot = (entry) => typeof entry === 'string' && entry.split(/[\\/]/).includes('..');
-export function contextFilesNotice(entry) {
+// An ABSOLUTE entry is also judged against the project root, lexically (it is refused before any resolve): normalized with this platform's rules, segment-wise through path.relative (so a root of /p
+// does not take /p2/a.md), against the root as the loader has it and its real path. Strictly inside (not the root itself) it is told its project-relative spelling, with / separators; anywhere else
+// it points outside. A drive form this platform does not read as absolute (a drive-relative C:a.md; any C:\\ form on POSIX) has no project-relative reading and is told outside; on Windows another
+// drive makes path.relative return an absolute path, which is outside too. Decided: ANY entry that starts with a drive letter and a colon and is not read as absolute here is told outside, on every platform
+// (the loader itself refuses such an entry, projectEntryResolved), so C:a/../b.md never gets a project-relative spelling.
+function insideSpelling(entry, root) {
+  if (root === undefined || !path.isAbsolute(entry)) return null;
+  const roots = [path.resolve(root)];
+  try { roots.push(fs.realpathSync.native(root)); } catch { /* the lexical root alone */ }
+  const norm = path.normalize(entry);
+  for (const r of roots) {
+    const rel = path.relative(r, norm);
+    if (rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) return rel.split(path.sep).join('/');
+  }
+  return null;
+}
+export function contextFilesNotice(entry, root) {
   let straight = path.posix.normalize(entry.replace(/\\/g, '/'));
   if (straight.length > 1 && straight.endsWith('/')) straight = straight.slice(0, -1);
-  const outside = straight === '..' || straight.startsWith('../') || path.posix.isAbsolute(straight) || /^[A-Za-z]:/.test(straight);
+  const inside = insideSpelling(entry, root);
+  if (inside !== null) straight = inside;
+  const outside = inside === null && (straight === '..' || straight.startsWith('../') || path.posix.isAbsolute(straight) || /^[A-Za-z]:/.test(entry));
   return `contextFiles entry ${JSON.stringify(entry)} not counted: contains ".."; ${outside ? 'it points outside the project' : `write it as ${JSON.stringify(straight)}`}`;
 }
 function clampContextFiles(global, project, root, notices) {
   const mine = Array.isArray(global.contextFiles) ? global.contextFiles : [];
-  if (Array.isArray(notices) && Array.isArray(project.contextFiles)) for (const e of project.contextFiles) if (hasDotDot(e)) notices.push(contextFilesNotice(e));
+  if (Array.isArray(notices) && Array.isArray(project.contextFiles)) for (const e of project.contextFiles) if (hasDotDot(e)) notices.push(contextFilesNotice(e, root));
   const theirs = Array.isArray(project.contextFiles) ? project.contextFiles.map((e) => projectEntryResolved(root, e)).filter((p) => p !== null) : [];
   return [...new Set([...mine, ...theirs])];
 }

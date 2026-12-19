@@ -81,6 +81,40 @@ test('contextFiles: a repeated entry gives one line each time it appears', (t) =
   assert.equal(load(s).notices.length, 2);
 });
 
+// An ABSOLUTE entry with ".." is judged against the project root, lexically (the entry is refused before any resolve): inside gets the project-relative spelling, outside keeps the outside wording.
+test('contextFiles: an absolute entry with ".." that lands inside the project is told its project-relative spelling', (t) => {
+  const s = sandbox(t, null, { contextFiles: [] });
+  const p = s.proj;
+  const entry = p + '/docs/../a.md';
+  fs.writeFileSync(path.join(p, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: [entry, p + '/sub/../docs/a.md'] }));
+  const { cfg, notices } = load(s);
+  assert.deepEqual(cfg.contextFiles, [], 'not counted');
+  assert.deepEqual(notices, [line(entry, 'write it as "a.md"'), line(p + '/sub/../docs/a.md', 'write it as "docs/a.md"')]);
+});
+test('contextFiles: the backslash form of an absolute entry that lands inside is told its project-relative spelling (Windows)', (t) => {
+  if (process.platform !== 'win32') { t.skip('a backslash path is absolute only where the platform reads it so (Windows)'); return; }
+  const s = sandbox(t, null, null);
+  const entry = s.proj + '\\docs\\..\\a.md';
+  fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: [entry] }));
+  assert.deepEqual(load(s).notices, [line(entry, 'write it as "a.md"')]);
+});
+test('contextFiles: an absolute entry that normalizes outside the project, onto its root, or into a sibling sharing its prefix gets the outside wording', (t) => {
+  const s = sandbox(t, null, null);
+  const p = s.proj;
+  const sibling = p + '/../' + path.basename(p) + '2/docs/../a.md'; // normalizes to <root>2/a.md
+  const entries = [p + '/../outside.md', p + '/docs/..', sibling, '/definitely/not/here/../x.md'];
+  fs.writeFileSync(path.join(p, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: entries }));
+  const { cfg, notices } = load(s);
+  assert.deepEqual(cfg.contextFiles, []);
+  assert.deepEqual(notices, entries.map((e) => line(e, 'it points outside the project')));
+});
+test('contextFiles: a drive form (another drive, a drive-relative path) gets the outside wording on every platform', (t) => {
+  const s = sandbox(t, null, null);
+  const entries = ['Q:\\zz\\docs\\..\\a.md', 'Q:a/../b.md']; // a drive that is not the project's; a drive-relative path has no project-relative reading
+  fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: entries }));
+  assert.deepEqual(load(s).notices, entries.map((e) => line(e, 'it points outside the project')));
+});
+
 test('configure.mjs --list prints each refused entry on stdout, before the Effective config header', (t) => {
   const s = sandbox(t, null, { contextFiles: ['docs/../README.md', 'docs/a.md'] });
   const r = spawnSync(process.execPath, [CONFIGURE, '--list'], { cwd: s.proj, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
@@ -94,6 +128,11 @@ test('configure.mjs --list prints each refused entry on stdout, before the Effec
 });
 
 test('SKILL.md and references/damage-control.md (both copies) carry the rule and the line form', () => {
+  for (const base of [['skills'], ['plugin', 'skills']]) {
+    const dc = fs.readFileSync(path.join(ROOM, ...base, 'coaltipple', 'references', 'damage-control.md'), 'utf8');
+    assert.ok(dc.includes('Say each `..` refusal once in your reply'), `${base.join('/')} damage-control.md says each \`..\` refusal`);
+    assert.ok(dc.includes('an absolute path inside the project is written as its project-relative spelling'), `${base.join('/')} damage-control.md names the inside spelling`);
+  }
   for (const base of [['skills'], ['plugin', 'skills']]) {
     const skill = fs.readFileSync(path.join(ROOM, ...base, 'coaltipple', 'SKILL.md'), 'utf8');
     const dc = fs.readFileSync(path.join(ROOM, ...base, 'coaltipple', 'references', 'damage-control.md'), 'utf8');
