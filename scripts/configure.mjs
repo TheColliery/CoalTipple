@@ -106,6 +106,10 @@ function parseValue(spec, raw) {
       if (raw !== 'true' && raw !== 'false') return { error: `${spec.key} needs true or false` };
       return { value: raw === 'true' };
     }
+    case 'consent': {
+      if (raw !== 'true' && raw !== 'false' && raw !== 'never') return { error: `${spec.key} needs true, false or never` };
+      return { value: raw === 'never' ? 'never' : raw === 'true' };
+    }
     case 'int': {
       if (raw === undefined || raw.trim() === '' || !/^-?\d+$/.test(raw.trim())) {
         return { error: `${spec.key} must be an integer` };
@@ -178,7 +182,8 @@ function main() {
   const nonTargetArgs = args.filter((a) => a !== '--project' && a !== '-p');
   if (nonTargetArgs.length === 0 || (nonTargetArgs.length === 1 && nonTargetArgs[0] === '--list')) {
     let merged;
-    try { merged = loadMergedConfig(); } catch (e) {
+    const notices = [];
+    try { merged = loadMergedConfig({ notices }); } catch (e) {
       console.error(`Error: cannot read config cascade: ${e.message}`); process.exitCode = 1; return;
     }
     // A config over the byte bound was read as absent by loadMergedConfig (config-bound.mjs): say so, and never name it as a source of what is shown.
@@ -196,6 +201,7 @@ function main() {
     }
     const isSkipped = (p) => skippedKeys.has(realKey(p));
     for (const p of skipped) console.log(`Skipped ${p}: larger than ${MAX_CONFIG_BYTES} bytes, read as absent.`);
+    for (const n of notices) console.log(n); // each refused contextFiles entry, one line, on stdout like the Skipped notices
     const hasGlobal = fs.existsSync(globalPath) && !isSkipped(globalPath);
     const hasProject = projectReadPath !== null && fs.existsSync(projectReadPath) && !isSkipped(projectReadPath);
     if (!hasGlobal && !hasProject) {
@@ -229,10 +235,15 @@ function main() {
     // look like a flag (does not start with '-'). A flag-shaped next token means the
     // user forgot the value — pass undefined so parseValue emits the "needs a value" error
     // rather than silently swallowing the next flag as data (M7a fix).
+    if (toProject && spec.key === 'modelTiers') { console.error('Error: model pins count only in your own file, so a project file takes none. Nothing was written.'); process.exitCode = 1; return; }
     const nextToken = args[i + 1]
     const rawValue = (nextToken !== undefined && !nextToken.startsWith('-')) ? args[++i] : undefined
     const parsed = parseValue(spec, rawValue)
     if (parsed.error) { console.error(`Error: ${parsed.error}`); process.exitCode = 1; return; }
+    if (toProject && spec.key === 'fableConsent' && parsed.value === true) {
+      console.error('Error: a project file may set fableConsent only to false or never. "Always in this folder" is answer (2) of the question a session asks, kept in your own store under ~/.claude; "always in every project" is node scripts/configure.mjs --fableConsent true, written to your own file. Nothing was written.');
+      process.exitCode = 1; return;
+    }
     edits.push([spec.key, parsed.value]);
   }
   if (!edits.length) { console.error('Error: no settings given. Try --help.'); process.exitCode = 1; return; }

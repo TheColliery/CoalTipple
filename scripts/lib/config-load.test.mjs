@@ -55,37 +55,35 @@ test('project overrides global per-key; non-overlapping keys from both survive',
   } finally { cleanup(s); }
 });
 
-test('modelTiers deep-merges PER-TIER — a project pin refines one tier, global pins survive', () => {
+test('modelTiers: only your own pins count — a project pin adds nothing and your pins survive whole', () => {
   const s = sandbox({
     global: JSON.stringify({ modelTiers: { reasoning: 'fable', heavy: 'opus' }, qualityBar: 60 }),
     project: JSON.stringify({ modelTiers: { heavy: 'sonnet' } }),
   });
   try {
     const cfg = loadMergedConfig(s);
-    // project refines `heavy`; the global `reasoning: fable` pin is NOT wiped (the bug was a shallow spread replacing the whole obj)
-    assert.deepEqual(cfg.modelTiers, { reasoning: 'fable', heavy: 'sonnet' });
+    assert.deepEqual(cfg.modelTiers, { reasoning: 'fable', heavy: 'opus' });
     assert.equal(cfg.qualityBar, 60, 'other global keys unaffected');
   } finally { cleanup(s); }
 });
 
-test('fableConsent persists as a project override (the "always-this-project" consent write)', () => {
-  // "always-this-project" writes fableConsent=true to the PROJECT config; the cascade must read it back.
+test('fableConsent: a project true is read as ask (false); your other keys are unaffected', () => {
   const s = sandbox({
     global: JSON.stringify({ qualityBar: 60 }),
     project: JSON.stringify({ fableConsent: true }),
   });
   try {
     const cfg = loadMergedConfig(s);
-    assert.equal(cfg.fableConsent, true, 'the project consent is read back (persisted)');
+    assert.equal(cfg.fableConsent, false, 'a project true counts for nothing');
     assert.equal(cfg.qualityBar, 60, 'global keys unaffected');
   } finally { cleanup(s); }
 });
 
-test('modelTiers from one layer only passes through unchanged', () => {
+test('modelTiers from your own file passes through unchanged; from a project file alone it is absent', () => {
   const g = sandbox({ global: JSON.stringify({ modelTiers: { reasoning: 'fable' } }) });
   try { assert.deepEqual(loadMergedConfig(g).modelTiers, { reasoning: 'fable' }); } finally { cleanup(g); }
   const p = sandbox({ project: JSON.stringify({ modelTiers: { heavy: 'opus' } }) });
-  try { assert.deepEqual(loadMergedConfig(p).modelTiers, { heavy: 'opus' }); } finally { cleanup(p); }
+  try { assert.equal(Object.hasOwn(loadMergedConfig(p), 'modelTiers'), false); } finally { cleanup(p); }
 });
 
 test('global-only when no project file exists', () => {
@@ -228,10 +226,10 @@ test('safer-value-wins clamps updateMode against the SCHEMA DEFAULT when no glob
 // Do NOT "fix" this to match updateMode's schema-default substitution; it was tried
 // (see git history on this test) and it broke the "persists as a project override" test
 // directly above.
-test('safer-value-wins does NOT clamp fableConsent when global is absent -- preserves "always-this-project"', () => {
+test('safer-value-wins reads an absent global fableConsent as ask: a project true is false', () => {
   const s = sandbox({ project: JSON.stringify({ fableConsent: true }) });
   try {
-    assert.equal(loadMergedConfig(s).fableConsent, true, 'a bare project fableConsent:true with no global is the legitimate always-this-project write, not an attack -- must pass through');
+    assert.equal(loadMergedConfig(s).fableConsent, false, 'with none of your own, a project true counts for nothing');
   } finally { cleanup(s); }
 });
 

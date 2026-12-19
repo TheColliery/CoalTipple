@@ -7,7 +7,7 @@ import { isSafeModelName, showName } from './model-name.mjs';
 //
 // Spec fields:
 //   key       canonical .coaltipple.json key
-//   type      'bool' | 'int' | 'enum' | 'strArr' | 'obj'
+//   type      'bool' | 'consent' | 'int' | 'enum' | 'strArr' | 'obj'   (consent = true, false or "never")
 //   values    allowed values for 'enum' (compared case-insensitively)
 //   lower     lowercase each 'strArr' item on write
 //   flags     extra CLI aliases besides --<key> (legacy names included)
@@ -48,7 +48,7 @@ export const CONFIG_SCHEMA = [
   { key: 'updateMode', type: 'enum', values: ['ask', 'auto', 'remind', 'off'], flags: ['-u', '--update-mode'], help: 'Self-update behavior at session start (ask, auto, remind, off; default: ask). Runs only while routing is on (routing off silences the whole conductor, self-update included); with routing on, off is its own off-switch' },
   { key: 'updateCheckDays', type: 'int', min: 1, max: 365, flags: ['-P', '--update-days'], help: 'Days between self-update checks/reminders (range 1-365, default: 14). Short flag -P (uppercase; -p is reserved for --project)' },
   { key: 'modelTiers', type: 'obj', noFlag: true, validate: validateModelTiers, help: 'Optional user pins overriding auto-classification: { low|mid|heavy|reasoning: "model" | ["priority","chain"] }' },
-  { key: 'fableConsent', type: 'bool', flags: ['-f'], help: 'Standing consent to route to the fable rung (the top rung above opus, a real-money spawn) WITHOUT asking each time: true = spawn fable whenever routing selects it; false/unset = ask once per fable escalation (once / always-this-project / no). Set per-project with --project. Default: false (ask)' },
+  { key: 'fableConsent', type: 'consent', flags: ['-f'], help: 'The top-tier (fable, real money) consent. false/unset = ask before any fable-family worker (four answers: this once, always in this folder, always in every project, no). true = always, only counted from your own file. "never" = no fable-family worker. A project file may set only false or never. Default: false (ask)' },
 ];
 // Tombstoned keys — do NOT resurrect without their trigger:
 //   'callFable' (shipped 1.1.0, withdrawn 1.1.1 — premature: a SKILL.md flag cannot hard-block a
@@ -61,6 +61,8 @@ export function validateValue(spec, v) {
   switch (spec.type) {
     case 'bool':
       return typeof v === 'boolean' ? null : 'must be a boolean';
+    case 'consent':
+      return v === true || v === false || (typeof v === 'string' && v.toLowerCase() === 'never') ? null : 'must be true, false or "never"';
     case 'int':
       if (typeof v !== 'number' || !Number.isFinite(v)) return 'must be a finite number';
       if (!Number.isInteger(v)) return 'must be an integer';

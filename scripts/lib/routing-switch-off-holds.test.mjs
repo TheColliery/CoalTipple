@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+delete process.env.CLAUDE_CONFIG_DIR; // it would redirect the made-up user file to the real one
 import { loadMergedConfig } from './config-load.mjs';
 import { sandboxEnv } from './test-env.mjs';
 
