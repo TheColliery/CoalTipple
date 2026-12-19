@@ -146,11 +146,11 @@ for (const hook of HOOKS) {
   const cases = [
     ['no answer on record', () => [null, null, undefined], 'ASK', /^fable \(the top rung, real money\): ASK before any fable-family worker, one question with four options: \(1\) this once, nothing stored \(recommended\); \(2\) always in this project, meaning this folder ".*"; \(3\) always in every project, including repositories you clone later \(real money each time\); \(4\) no\. On \(2\), if ".*fable-consent\.json" does not exist yet, write it whole as \{"schema": 1, "folders": \{".*": \{"ino": ("\d+"|null), "at": "\d{4}-\d\d-\d\d"\}\}\}; if it exists, add only ".*": \{"ino": ("\d+"|null), "at": "\d{4}-\d\d-\d\d"\} under "folders"; on \(3\) set "fableConsent": true in ".*\.coaltipple\.json"\. Never write the answer into a project file\.$/],
     ['a project true', () => [null, { fableConsent: true }, undefined], 'ASK', /: ASK before any fable-family worker/],
-    ['your own true', () => [{ fableConsent: true }, null, undefined], 'ALWAYS', /^fable \(the top rung, real money\): ALWAYS for this session \(your own file says always\): a fable-family worker starts without a question\.$/],
+    ['your own true', () => [{ fableConsent: true }, null, undefined], 'ALWAYS', /^fable \(the top rung, real money\): ALWAYS \(your own file says always\): a fable-family worker starts without a question\.$/],
     ['your own true and a project false', () => [{ fableConsent: true }, { fableConsent: false }, undefined], 'ASK', /: ASK before any fable-family worker/],
-    ['your own never', () => [{ fableConsent: 'never' }, null, undefined], 'NEVER', /^fable \(the top rung, real money\): NEVER for this session \(your own file says never\): no fable-family worker; stay at the rung below fable\.$/],
-    ['a project never', () => [null, { fableConsent: 'never' }, undefined], 'NEVER', /NEVER for this session \(this project file says never\)/],
-    ['a folder record', () => [null, null, 'record'], 'ALWAYS', /ALWAYS for this session \(your answer for this folder\)/],
+    ['your own never', () => [{ fableConsent: 'never' }, null, undefined], 'NEVER', /^fable \(the top rung, real money\): NEVER \(your own file says never\): no fable-family worker; stay at the rung below fable\.$/],
+    ['a project never', () => [null, { fableConsent: 'never' }, undefined], 'NEVER', /NEVER \(this project file says never\)/],
+    ['a folder record', () => [null, null, 'record'], 'ALWAYS', /ALWAYS \(your answer for this folder\)/],
     ['a folder record and your own false', () => [{ fableConsent: false }, null, 'record'], 'ASK', /: ASK before any fable-family worker/],
     ['a folder record for another folder', () => [null, null, 'other'], 'ASK', /: ASK before any fable-family worker/],
   ];
@@ -202,7 +202,7 @@ for (const hook of HOOKS) {
     const store = JSON.parse(line.match(/if (".*?fable-consent\.json") does not exist yet/)[1]);
     fs.mkdirSync(path.dirname(store), { recursive: true });
     fs.writeFileSync(store, whole[1]);
-    assert.match(hookOut(hook, EVENTS[0], s), /ALWAYS for this session \(your answer for this folder\)/);
+    assert.match(hookOut(hook, EVENTS[0], s), /ALWAYS \(your answer for this folder\)/);
     assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (decided now from your own files)'));
   });
   test(`${label}: when your own file says false, the ask line says answer (2) takes effect only once that false is gone`, (t) => {
@@ -210,5 +210,23 @@ for (const hook of HOOKS) {
     assert.ok(hookOut(hook, EVENTS[0], sandbox(t, { fableConsent: false }, null)).includes(clause));
     assert.ok(!hookOut(hook, EVENTS[0], sandbox(t, null, null)).includes(clause), 'not said when no file of yours says false');
     assert.ok(!hookOut(hook, EVENTS[0], sandbox(t, null, { fableConsent: false })).includes(clause), 'not said for a project false');
+  });
+}
+
+// The session-start line holds no "for this session": the hook decides again on every prompt and the newest decision binds.
+for (const hook of HOOKS) {
+  const label = path.relative(ROOM, hook).replaceAll('\\', '/');
+  test(`${label}: the session-start ALWAYS and NEVER lines do not say they hold for this session`, (t) => {
+    for (const [userCfg, word] of [[{ fableConsent: true }, 'ALWAYS'], [{ fableConsent: 'never' }, 'NEVER']]) {
+      const out = hookOut(hook, EVENTS[0], sandbox(t, userCfg, null));
+      assert.match(out, new RegExp(`fable \\(the top rung, real money\\): ${word} \\(`));
+      assert.ok(!/for this session/.test(out.split('\n').find((l) => l.startsWith('fable (')) || ''), 'no "for this session" on the fable line');
+    }
+  });
+}
+for (const base of [['skills'], ['plugin', 'skills']]) {
+  test(`${base.join('/')}/coaltipple/SKILL.md says the newest fable: decision binds`, () => {
+    const skill = fs.readFileSync(path.join(ROOM, ...base, 'coaltipple', 'SKILL.md'), 'utf8');
+    assert.ok(skill.includes('the hook decides again on every prompt and the newest `fable:` decision binds'), 'ASK 1 carries the clause');
   });
 }

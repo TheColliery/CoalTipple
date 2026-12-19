@@ -272,8 +272,8 @@ function fableState(payloadCwd) {
 function fableLine(state) {
   const { folder, ino, decision } = state;
   const q = (s) => JSON.stringify(oneLine(String(s)));
-  if (decision.answer === 'always') return `fable (the top rung, real money): ALWAYS for this session (${decision.why}): a fable-family worker starts without a question.`;
-  if (decision.answer === 'never') return `fable (the top rung, real money): NEVER for this session (${decision.why}): no fable-family worker; stay at the rung below fable.`;
+  if (decision.answer === 'always') return `fable (the top rung, real money): ALWAYS (${decision.why}): a fable-family worker starts without a question.`;
+  if (decision.answer === 'never') return `fable (the top rung, real money): NEVER (${decision.why}): no fable-family worker; stay at the rung below fable.`;
   const mineFalse = decision.why === 'your own file says ask' ? ' Note: your own file says false, so you are asked every time; answer (2) takes effect only once that false is gone.' : '';
   const where = folder === null ? 'this folder' : `this folder ${q(folder)}`;
   const entry = folder === null ? 'an entry for this folder' : `${q(folder)}: {"ino": ${ino === null ? 'null' : q(ino)}, "at": ${q(todayISO(Date.now()))}}`;
