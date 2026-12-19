@@ -228,5 +228,7 @@ for (const base of [['skills'], ['plugin', 'skills']]) {
   test(`${base.join('/')}/coaltipple/SKILL.md says the newest fable: decision binds`, () => {
     const skill = fs.readFileSync(path.join(ROOM, ...base, 'coaltipple', 'SKILL.md'), 'utf8');
     assert.ok(skill.includes('the hook decides again on every prompt and the newest `fable:` decision binds'), 'ASK 1 carries the clause');
+    assert.ok(skill.includes('binds from your next prompt'), 'ASK 1 says a change binds from the next prompt');
+    assert.ok(!skill.includes('takes effect at once'), 'ASK 1 does not say a change takes effect at once');
   });
 }
