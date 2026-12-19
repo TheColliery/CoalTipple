@@ -76,6 +76,7 @@ const TESTS = [
   'scripts/lib/project-widening.test.mjs',
   'scripts/lib/fable-consent.test.mjs',
   'scripts/lib/fable-consent-behaviour.test.mjs',
+  'scripts/lib/contextfiles-dotdot.test.mjs',
   'scripts/lib/skill-gitroot-sync.test.mjs',
   'scripts/lib/test-env.test.mjs',
   'scripts/front-door-links.test.mjs',

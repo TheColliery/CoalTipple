@@ -68,7 +68,7 @@ test('contextFiles: your own entries stay; a project entry counts only when its 
   assert.deepEqual(merged(s4).contextFiles, [inside], 'an absolute path inside the project counts, one outside does not');
 });
 
-// A project entry is checked and kept as the path the OS opens for it: each link is followed before the next "..", and the resolved absolute path is what the merge holds.
+// A project entry without ".." is checked and kept as the path the OS opens for it: the resolved absolute path is what the merge holds. An entry with ".." is not counted (contextfiles-dotdot.test.mjs).
 test('contextFiles: a project entry is checked and kept as the path it really opens', (t) => {
   const s = sandbox(t, null, null);
   const outside = path.join(s.home, 'outside');
@@ -76,14 +76,14 @@ test('contextFiles: a project entry is checked and kept as the path it really op
   fs.writeFileSync(path.join(outside, 'secret.md'), 'outside');
   fs.mkdirSync(path.join(s.proj, 'sub'));
   fs.mkdirSync(path.join(s.proj, 'docs'));
-  fs.writeFileSync(path.join(s.proj, 'a.md'), 'a');
+  fs.writeFileSync(path.join(s.proj, 'sub', 'a.md'), 'a');
   fs.writeFileSync(path.join(s.proj, 'docs', 'a.md'), 'a');
-  const entries = ['sub/../a.md', 'docs/a.md', path.join(outside, 'secret.md'), '../outside/secret.md'];
+  const entries = ['sub/a.md', 'docs/a.md', path.join(outside, 'secret.md'), '../outside/secret.md'];
   fs.writeFileSync(projectFile(s), JSON.stringify({ contextFiles: entries }));
   const realProj = fs.realpathSync.native(s.proj);
   const kept = merged(s).contextFiles;
   assert.ok(!kept.some((p) => p.includes('secret.md')), `no entry that opens the outside file is kept: ${JSON.stringify(kept)}`);
-  assert.ok(kept.includes(path.join(realProj, 'a.md')), 'sub/../a.md lands inside and is kept as its resolved absolute path');
+  assert.ok(kept.includes(path.join(realProj, 'sub', 'a.md')), 'sub/a.md is kept as its resolved absolute path');
   assert.ok(kept.includes(path.join(realProj, 'docs', 'a.md')), 'docs/a.md is kept as its resolved absolute path');
   assert.ok(kept.every((p) => path.isAbsolute(p)), 'every kept entry is the resolved absolute path');
   assert.equal(kept.length, 2, 'only the two inside entries are kept');

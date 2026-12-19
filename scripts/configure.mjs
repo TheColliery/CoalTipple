@@ -182,7 +182,8 @@ function main() {
   const nonTargetArgs = args.filter((a) => a !== '--project' && a !== '-p');
   if (nonTargetArgs.length === 0 || (nonTargetArgs.length === 1 && nonTargetArgs[0] === '--list')) {
     let merged;
-    try { merged = loadMergedConfig(); } catch (e) {
+    const notices = [];
+    try { merged = loadMergedConfig({ notices }); } catch (e) {
       console.error(`Error: cannot read config cascade: ${e.message}`); process.exitCode = 1; return;
     }
     // A config over the byte bound was read as absent by loadMergedConfig (config-bound.mjs): say so, and never name it as a source of what is shown.
@@ -200,6 +201,7 @@ function main() {
     }
     const isSkipped = (p) => skippedKeys.has(realKey(p));
     for (const p of skipped) console.log(`Skipped ${p}: larger than ${MAX_CONFIG_BYTES} bytes, read as absent.`);
+    for (const n of notices) console.log(n); // each refused contextFiles entry, one line, on stdout like the Skipped notices
     const hasGlobal = fs.existsSync(globalPath) && !isSkipped(globalPath);
     const hasProject = projectReadPath !== null && fs.existsSync(projectReadPath) && !isSkipped(projectReadPath);
     if (!hasGlobal && !hasProject) {

@@ -335,7 +335,7 @@ function enumLiteral(order, v) {
   const i = order.indexOf(v.toLowerCase());
   return i === -1 ? null : order[i];
 }
-function applySaferValueWins(merged, global, project, root) {
+function applySaferValueWins(merged, global, project, root, notices) {
   for (const [key, order] of Object.entries(SAFER_ENUM)) {
     if (project[key] === undefined) continue;
     const g = enumLiteral(order, global[key]);
@@ -356,15 +356,16 @@ function applySaferValueWins(merged, global, project, root) {
     if (project[key] === undefined) continue;
     merged[key] = [...new Set([...listOf(global[key]), ...listOf(project[key])])]; // the user's entries stay; a project adds its own
   }
-  if (project.contextFiles !== undefined) merged.contextFiles = clampContextFiles(global, project, root);
+  if (project.contextFiles !== undefined) merged.contextFiles = clampContextFiles(global, project, root, notices);
   if (project.keywords !== undefined) merged.keywords = clampKeywords(global.keywords, project.keywords);
   return merged;
 }
 
 // `contextFiles`: your own entries always count, as written. A project entry counts only when the path the OS opens for it (resolveAsOpened: each link followed before the next `..`,
 // relative entries read from the project root) lies strictly inside that project; the entry is then KEPT as that resolved absolute path, so the path that was checked is the path that is used.
-// Anything that does not resolve, or sits outside, is dropped.
+// Anything that does not resolve, or sits outside, is dropped; an entry with a ".." segment is dropped on its text (hasDotDot) before any resolve.
 function projectEntryResolved(root, entry) {
+  if (typeof entry !== 'string' || hasDotDot(entry)) return null; // an entry with a ".." segment is judged on its text and never resolved
   if (typeof entry !== 'string' || !entry.trim() || entry.startsWith('~') || (/^[A-Za-z]:/.test(entry) && !path.isAbsolute(entry))) return null; // a drive-letter path that this platform does not read as absolute is never project-relative
   let realRoot;
   try { realRoot = fs.realpathSync.native(root); } catch { return null; }
@@ -373,8 +374,18 @@ function projectEntryResolved(root, entry) {
   const rel = path.relative(realRoot, real);
   return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) ? real : null;
 }
-function clampContextFiles(global, project, root) {
+// A project entry holding a ".." segment (split on / and \) is not counted. Its notice is one line that quotes the entry and its straight spelling with JSON.stringify, so a newline or a
+// control character in an entry cannot start a second line. The caller prints the lines (config-load itself stays silent): loadMergedConfig({ notices }) fills the array the caller passes.
+const hasDotDot = (entry) => typeof entry === 'string' && entry.split(/[\\/]/).includes('..');
+export function contextFilesNotice(entry) {
+  let straight = path.posix.normalize(entry.replace(/\\/g, '/'));
+  if (straight.length > 1 && straight.endsWith('/')) straight = straight.slice(0, -1);
+  const outside = straight === '..' || straight.startsWith('../') || path.posix.isAbsolute(straight) || /^[A-Za-z]:/.test(straight);
+  return `contextFiles entry ${JSON.stringify(entry)} not counted: contains ".."; ${outside ? 'it points outside the project' : `write it as ${JSON.stringify(straight)}`}`;
+}
+function clampContextFiles(global, project, root, notices) {
   const mine = Array.isArray(global.contextFiles) ? global.contextFiles : [];
+  if (Array.isArray(notices) && Array.isArray(project.contextFiles)) for (const e of project.contextFiles) if (hasDotDot(e)) notices.push(contextFilesNotice(e));
   const theirs = Array.isArray(project.contextFiles) ? project.contextFiles.map((e) => projectEntryResolved(root, e)).filter((p) => p !== null) : [];
   return [...new Set([...mine, ...theirs])];
 }
@@ -388,12 +399,12 @@ function clampContextFiles(global, project, root) {
 // `keywords` (the other obj key) merges group by group (clampKeywords above): the
 // built-in FACTORY groups (crypto/auth/…) stay the security FLOOR, applied downstream by
 // mergeKeywordGroups, and the groups the user wrote in their own file stay too.
-export function loadMergedConfig({ cwd = sessionStart(), home = os.homedir() } = {}) {
+export function loadMergedConfig({ cwd = sessionStart(), home = os.homedir(), notices } = {}) {
   const global = readJsonc(globalConfigPath(home));
   const projectFile = resolveProjectConfig(cwd).path;
   const project = projectFile ? readJsonc(projectFile, findGitRoot(cwd)) : {};
   const merged = { ...global, ...project };
   if (isPlainObj(global.modelTiers)) merged.modelTiers = global.modelTiers; // model pins count only from your own file
   else delete merged.modelTiers;
-  return applySaferValueWins(merged, global, project, findGitRoot(cwd));
+  return applySaferValueWins(merged, global, project, findGitRoot(cwd), notices);
 }
