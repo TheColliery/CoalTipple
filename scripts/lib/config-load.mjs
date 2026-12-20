@@ -390,11 +390,25 @@ function insideSpelling(entry, root) {
   const roots = [path.resolve(root)];
   try { roots.push(fs.realpathSync.native(root)); } catch { /* the lexical root alone */ }
   const norm = path.normalize(entry);
-  for (const r of roots) {
-    const rel = path.relative(r, norm);
-    if (rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) return rel.split(path.sep).join('/');
+  // The entry as written first; then with its deepest existing folder resolved (a link, a \\?\ prefix or an 8.3 name of a folder inside the project is the same folder).
+  for (const cand of [norm, viaRealPath(norm)]) {
+    if (cand === null) continue;
+    for (const r of roots) {
+      const rel = path.relative(r, cand);
+      if (rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) return rel.split(path.sep).join('/');
+    }
   }
   return null;
+}
+function viaRealPath(abs) {
+  const tail = [];
+  for (let head = abs; ;) {
+    try { return path.join(fs.realpathSync.native(head), ...tail.reverse()); } catch { /* this folder does not exist yet: resolve its parent */ }
+    const up = path.dirname(head);
+    if (up === head) return null;
+    tail.push(path.basename(head));
+    head = up;
+  }
 }
 export function contextFilesNotice(entry, root) {
   let straight = path.posix.normalize(entry.replace(/\\/g, '/'));
