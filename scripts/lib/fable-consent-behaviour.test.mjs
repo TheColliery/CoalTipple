@@ -150,6 +150,11 @@ test('configure.mjs --project --fableConsent true prints a command whose path su
   const lib = path.join(ROOM, 'scripts', 'lib');
   for (const f of fs.readdirSync(lib)) if (/\.(mjs|cjs)$/.test(f) && !f.endsWith('.test.mjs')) fs.copyFileSync(path.join(lib, f), path.join(weird, 'lib', f));
   const copy = path.join(weird, 'configure.mjs');
+  // configure.mjs reads the factory file at <its folder>/../platform-configs/.coaltipple.json: the copy holds it too, so the command the shell runs below is a whole run.
+  fs.mkdirSync(path.join(weird, '..', 'platform-configs'));
+  fs.copyFileSync(path.join(ROOM, 'platform-configs', '.coaltipple.json'), path.join(weird, '..', 'platform-configs', '.coaltipple.json'));
+  const whole = spawnSync(process.execPath, [copy, '--fableConsent', 'true', '--list'], { cwd: s.base, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
+  assert.equal(whole.status, 0, 'the copy runs whole on every platform: ' + whole.stderr);
   const r = spawnSync(process.execPath, [copy, '--project', '--fableConsent', 'true'], { cwd: s.proj, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
   assert.equal(r.status, 1, r.stderr);
   assert.equal(printedScript(r.stderr), copy, r.stderr);
