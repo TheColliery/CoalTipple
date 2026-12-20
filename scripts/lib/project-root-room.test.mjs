@@ -99,8 +99,9 @@ function passedOver(t, uidsFor) {
     assert.ok(out.includes(START_CFG[2]) && !out.includes(MID_CFG[2]), hook);
     const notices = out.split('\n').filter((l) => l.includes('NOT READ:'));
     assert.equal(notices.length, 1, hook);
-    const printed = start.split(String.fromCharCode(0x2028)).join('?');
+    const printed = JSON.stringify(start).split(String.fromCharCode(0x2028)).join('\\u2028'); // the path, JSON-quoted, the separator written as an escape
     assert.ok(notices[0].includes('has a .git but could not be confirmed as yours') && notices[0].includes(`the project folder is now ${printed}.`), notices[0]);
+    assert.ok(/NOT READ: "/.test(notices[0]) && notices[0].includes(' has a .git but could not be confirmed as yours'), 'the first path is quoted');
     assert.ok(!out.includes(String.fromCharCode(0x2028)), 'a folder name stays on one line');
     const turn = session(hook, start, env, 'UserPromptSubmit');
     assert.ok(turn.includes('[CoalTipple] Route this turn') && !turn.includes('NOT READ'), 'said at session start only');

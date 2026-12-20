@@ -140,6 +140,8 @@ function hookOut(hook, payload, s) {
   return r.stdout;
 }
 const FABLE_LINE = /\nfable \(the top rung, real money\): [^\n]*/;
+// The reason each case's per-prompt line states (T-62t1-1): the decision's own, never a fixed phrase.
+const WHY = { 'no answer on record': 'no answer of yours is on record', 'a project true': 'no answer of yours is on record', 'your own true': 'your own file says always', 'your own true and a project false': 'this project file says ask', 'your own never': 'your own file says never', 'a project never': 'this project file says never', 'a folder record': 'your answer for this folder', 'a folder record and your own false': 'your own file says ask', 'a folder record for another folder': 'no answer of yours is on record' };
 
 for (const hook of HOOKS) {
   const label = path.relative(ROOM, hook).replaceAll('\\', '/');
@@ -166,7 +168,9 @@ for (const hook of HOOKS) {
       const line = (start.match(FABLE_LINE) || [''])[0].slice(1);
       assert.match(line, shape);
       const prompt = hookOut(hook, EVENTS[1], s);
-      assert.ok(prompt.endsWith(` fable: ${word} (decided now from your own files)`), prompt);
+      const said = ` fable: ${word} (decided now: ${WHY[name]})`;
+      if (word === 'ASK') assert.ok(prompt.includes(said + ' On (2), if "') && prompt.includes('does not exist yet, write it whole as {"schema": 1, "folders": {'), prompt);
+      else assert.ok(prompt.endsWith(said), prompt);
       assert.doesNotMatch(start, /once\/always-this-project\/no/);
     });
   }
@@ -175,7 +179,7 @@ for (const hook of HOOKS) {
     const real = fs.realpathSync.native(s.proj);
     fs.writeFileSync(path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json'), JSON.stringify({ schema: 1, folders: { [real]: { ino: '1', at: '2026-12-18' } } }));
     const out = hookOut(hook, EVENTS[1], s);
-    if (/^\d+$/.test(String(fs.statSync(real, { bigint: true }).ino)) && fs.statSync(real, { bigint: true }).ino !== 0n) assert.ok(out.endsWith('fable: ASK (decided now from your own files)'), 'another inode: asked again');
+    if (/^\d+$/.test(String(fs.statSync(real, { bigint: true }).ino)) && fs.statSync(real, { bigint: true }).ino !== 0n) assert.ok(out.includes('fable: ASK (decided now: your answer for this folder)') === false && out.includes('fable: ASK (decided now: no answer of yours is on record)'), 'another inode: asked again');
     const env = sandboxEnv(s.home);
     for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
     const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ ...EVENTS[1], cwd: real }), cwd: s.proj, env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS });
@@ -203,7 +207,7 @@ for (const hook of HOOKS) {
     fs.mkdirSync(path.dirname(store), { recursive: true });
     fs.writeFileSync(store, whole[1]);
     assert.match(hookOut(hook, EVENTS[0], s), /ALWAYS \(your answer for this folder\)/);
-    assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (decided now from your own files)'));
+    assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (decided now: your answer for this folder)'));
   });
   test(`${label}: when your own file says false, the ask line says answer (2) takes effect only once that false is gone`, (t) => {
     const clause = 'your own file says false, so you are asked every time; answer (2) takes effect only once that false is gone';
@@ -245,5 +249,82 @@ for (const base of [['skills'], ['plugin', 'skills']]) {
     assert.ok(t.includes('answers (2) and (3) exist only when this prompt\'s line says ASK'), 'the writes follow the ASK line');
     assert.ok(t.includes('with no line at this prompt no consent write is proposed'), 'no write without a line');
     assert.ok(t.includes('you WILL be asked again at the next prompt') && !t.includes('asked again next spawn'), 'the decision is per prompt, not per spawn');
+  });
+}
+
+// ---- 2.0.1: one start folder, the answer's writes at every ASK, the reason, quoted names, plain notes ----
+const STORE_RE = /On \(2\), if (".*?fable-consent\.json") does not exist yet, write it whole as (\{"schema": 1, "folders": \{.*?\}\}\}); if it exists/;
+for (const hook of HOOKS) {
+  const label = path.relative(ROOM, hook).replaceAll('\\', '/');
+  const spawnHook = (s, payload, { cwd, env: extra = {} }) => {
+    const env = sandboxEnv(s.home);
+    for (const k of Object.keys(env)) if (/^GIT_/i.test(k) || /^CLAUDE_PLUGIN_/.test(k)) delete env[k];
+    const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), cwd, env: { ...env, ...extra }, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    return r.stdout;
+  };
+  test(`${label}: the project file and the consent come from ONE start folder, whatever the host sets (T-58t8-1)`, (t) => {
+    const s = sandbox(t, null, { fableConsent: 'never' });
+    const real = fs.realpathSync.native(s.proj);
+    const sub = path.join(s.proj, 'sub');
+    fs.mkdirSync(sub);
+    const elsewhere = path.join(s.base, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.writeFileSync(path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json'), JSON.stringify({ schema: 1, folders: { [real]: { ino: null, at: '2026-12-20' }, [fs.realpathSync.native(sub)]: { ino: null, at: '2026-12-20' } } }));
+    const never = ' fable: NEVER (decided now: this project file says never)';
+    // CLAUDE_PROJECT_DIR unset, the process runs elsewhere, the payload names the project: both the project file and the record are the payload folder's
+    assert.ok(spawnHook(s, { ...EVENTS[1], cwd: real }, { cwd: elsewhere }).endsWith(never), 'payload folder: project file read from it');
+    // a payload folder inside the project: the project file is found above it, the record is keyed on the folder itself
+    assert.ok(spawnHook(s, { ...EVENTS[1], cwd: sub }, { cwd: elsewhere }).endsWith(never), 'a subfolder start reads the project file above it');
+    // CLAUDE_PROJECT_DIR set: it wins over the payload folder for both
+    assert.ok(spawnHook(s, { ...EVENTS[1], cwd: elsewhere }, { cwd: elsewhere, env: { CLAUDE_PROJECT_DIR: real } }).endsWith(never), 'the host folder wins for both');
+    // nothing names the project: neither the project file nor a record applies
+    assert.ok(!spawnHook(s, { ...EVENTS[1] }, { cwd: elsewhere }).includes('NEVER'), 'the process folder is the start when nothing else is named');
+  });
+  test(`${label}: answer (2), written as a per-prompt ASK line spells it, reads ALWAYS at the next prompt (T-58t7-3)`, (t) => {
+    const s = sandbox(t, null, null);
+    const line = hookOut(hook, EVENTS[1], s);
+    assert.ok(line.includes(' fable: ASK (decided now: no answer of yours is on record) On (2), if "'), line);
+    const m = line.match(STORE_RE);
+    assert.ok(m, 'the per-prompt ASK spells the store and the whole file: ' + line);
+    const store = JSON.parse(m[1]);
+    fs.mkdirSync(path.dirname(store), { recursive: true });
+    fs.writeFileSync(store, m[2]);
+    assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (decided now: your answer for this folder)'));
+    assert.ok(!line.includes('(3) always') || line.includes('on (3) set "fableConsent": true in "'), 'answer (3) is spelled too');
+  });
+  test(`${label}: the ASK line says plainly when answer (2) or (3) cannot take effect (T-58t3-3)`, (t) => {
+    const project = 'Note: this project file says false, so you are asked every time; answers (2) and (3) take effect only once that false is gone.';
+    const both = 'Note: your own file and this project file both say false, so you are asked every time; answers (2) and (3) take effect only once the project file\'s false is gone, and answer (2) only once yours is gone too.';
+    const own = 'Note: your own file says false, so you are asked every time; answer (2) takes effect only once that false is gone.';
+    for (const ev of EVENTS) {
+      assert.ok(hookOut(hook, ev, sandbox(t, null, { fableConsent: false })).includes(project), 'project false');
+      const b = hookOut(hook, ev, sandbox(t, { fableConsent: false }, { fableConsent: false }));
+      assert.ok(b.includes(both) && !b.includes(own) && !b.includes(project), 'both false');
+      assert.ok(hookOut(hook, ev, sandbox(t, { fableConsent: false }, null)).includes(own), 'own false');
+      const none = hookOut(hook, ev, sandbox(t, null, null));
+      assert.ok(!none.includes('Note: ') || !/Note: (your own|this project)/.test(none), 'no note when nothing blocks');
+    }
+    const always = hookOut(hook, EVENTS[1], sandbox(t, { fableConsent: true }, null));
+    assert.ok(!/Note: (your own|this project)/.test(always), 'ALWAYS says no note');
+  });
+  test(`${label}: a folder name holding a C1 control is spelled so the key the line prints is the folder's real name (T-58t1-1)`, (t) => {
+    const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-fablec1-'));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+    const home = path.join(base, 'home');
+    const proj = path.join(home, 'p' + String.fromCharCode(0x85) + 'q');
+    try { fs.mkdirSync(path.join(proj, '.git'), { recursive: true }); } catch (e) { t.skip('this volume refuses a C1 control in a folder name: ' + e.code); return; }
+    fs.mkdirSync(path.join(home, '.claude', 'coal', 'coaltipple'), { recursive: true });
+    const real = fs.realpathSync.native(proj);
+    const s = { base, home, proj };
+    const line = spawnHook(s, EVENTS[0], { cwd: proj, env: { CLAUDE_PROJECT_DIR: proj } });
+    assert.ok(!/[\u0080-\u009f\u2028\u2029]/.test(line), 'no raw C1 control or separator in the output');
+    const m = line.match(/write it whole as (\{"schema": 1, "folders": \{.*?\}\}\}); if it exists/);
+    assert.ok(m, line);
+    const written = JSON.parse(m[1]);
+    assert.deepEqual(Object.keys(written.folders), [real], 'the key is the real folder name');
+    fs.writeFileSync(path.join(home, '.claude', 'coal', 'coaltipple', 'fable-consent.json'), m[1]);
+    assert.ok(spawnHook(s, EVENTS[1], { cwd: proj, env: { CLAUDE_PROJECT_DIR: proj } }).endsWith(' fable: ALWAYS (decided now: your answer for this folder)'));
   });
 }

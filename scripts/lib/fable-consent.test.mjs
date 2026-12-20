@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { decideFable, fableValue, readFableStore, fableStorePath, sessionFolder, folderIno } from './fable-consent.mjs';
+import { decideFable, fableValue, readFableStore, fableStorePath, sessionFolder, startFolder, folderIno } from './fable-consent.mjs';
+import { sessionStart } from './config-load.mjs';
 
 const STORE = { schema: 1, folders: { '/work/app': { ino: '77', at: '2026-12-18' }, '/work/noino': { ino: null, at: '2026-12-18' } } };
 const F = '/work/app';
@@ -73,6 +74,16 @@ test('the store sits beside the ranking, and the session folder and its inode co
   assert.equal(sessionFolder(dir, {}), dir);
   assert.equal(sessionFolder(null, {}, () => dir), dir);
   assert.equal(sessionFolder(null, { CLAUDE_PROJECT_DIR: path.join(dir, 'missing') }), null);
+  // one start folder: the project config walk and the consent begin from the same chain (T-58t8-1)
+  const saved = process.env.CLAUDE_PROJECT_DIR;
+  try {
+    delete process.env.CLAUDE_PROJECT_DIR;
+    assert.equal(sessionStart(dir), startFolder(dir));
+    assert.equal(sessionStart(dir), dir, 'the payload folder is the start when the host names none');
+    assert.equal(sessionStart(), process.cwd(), 'no payload, no host folder: the working folder');
+    process.env.CLAUDE_PROJECT_DIR = path.join(dir, 'host');
+    assert.equal(sessionStart(dir), path.join(dir, 'host'), 'the host folder wins');
+  } finally { if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = saved; }
   const ino = folderIno(dir);
   assert.ok(ino === null || /^\d+$/.test(ino));
   assert.equal(folderIno(path.join(dir, 'missing')), null);

@@ -46,10 +46,14 @@ export function fableStorePath(baseDir) {
   return path.join(baseDir, 'coal', 'coaltipple', 'fable-consent.json');
 }
 
-// The session's folder: CLAUDE_PROJECT_DIR, else the payload's cwd, else the process cwd, as a real path. null when it cannot be resolved.
+// The session's start folder, the ONE resolution both the project config walk (config-load.mjs's sessionStart) and the consent's folder begin from:
+// CLAUDE_PROJECT_DIR, else the payload's cwd, else the process cwd. The routing hook carries the same chain inline.
+export function startFolder(payloadCwd, env = process.env, cwd = process.cwd) {
+  return env.CLAUDE_PROJECT_DIR || (typeof payloadCwd === 'string' && payloadCwd) || cwd();
+}
+// The session's folder as a real path. null when it cannot be resolved.
 export function sessionFolder(payloadCwd, env = process.env, cwd = process.cwd) {
-  const start = env.CLAUDE_PROJECT_DIR || (typeof payloadCwd === 'string' && payloadCwd) || cwd();
-  try { return fs.realpathSync.native(start); } catch { return null; }
+  try { return fs.realpathSync.native(startFolder(payloadCwd, env, cwd)); } catch { return null; }
 }
 
 // The folder's inode as a decimal string, or null where the platform reports none (0).

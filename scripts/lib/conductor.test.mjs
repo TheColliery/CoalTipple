@@ -172,7 +172,7 @@ test('r35a R9: the emitted cue matches the head-authored sentence BYTE FOR BYTE 
     const marker = ' Triage (binds even when only ONE hook fired):';
     const idx = r.stdout.indexOf(marker);
     assert.notEqual(idx, -1, 'the cue must be present on this signal turn');
-    const cue = r.stdout.slice(idx).replace(/ fable: ASK \(decided now from your own files\)$/, '');
+    const cue = r.stdout.slice(idx).replace(/ fable: ASK \(decided now: [^)]*\) On \(2\), .*$/, '');
     const expected = ' Triage (binds even when only ONE hook fired): STAKES = your Layer-2 verdict that the TASK is stakes-domain work (security · crypto · migration · money); fired keywords of any vocabulary are Layer-1 evidence only, never the verdict, and a Layer-2 acquittal STANDS -- no keyword re-arms it. Stakes -> HALT and ask the user before acting, always; if CoalBoard is present this session (its hook fired or its skill is listed) it leads and CoalTipple, if present, is its tier-lever -- a plugin that is not present leads nothing. No stakes: CoalTipple, if present, leads only if the WORK\'s OWN size/complexity calls for delegate-down or escalate-up -- a fired grade is evidence, never the verdict -- else neither. Layer 2 genuinely undecidable -> treat it as stakes. Both conductors fired -> ARBITRATE silently by this same rule: act on one, never surface it.';
     assert.equal(cue, expected, 'the emitted cue must match the head-authored sentence byte for byte -- CoalBoard conforms to this exact text second');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
@@ -183,7 +183,7 @@ test('UserPromptSubmit on a signal-free turn -> the lean one-liner, no complexit
   try {
     const r = run({ hook_event_name: 'UserPromptSubmit', prompt: 'list the readme files' }, tmp, tmp);
     assert.equal(r.status, 0);
-    assert.match(r.stdout, /^\[CoalTipple\] Route this turn per the resident routing contract\. fable: ASK \(decided now from your own files\)$/);
+    assert.match(r.stdout, /^\[CoalTipple\] Route this turn per the resident routing contract\. fable: ASK \(decided now: no answer of yours is on record\) On \(2\), if ".*fable-consent\.json" does not exist yet, write it whole as .* Never write the answer into a project file\.$/);
     assert.doesNotMatch(r.stdout, /Complexity hint/);
     assert.doesNotMatch(r.stdout, /ARBITRATE/, 'no hint and no non-Latin signal -> nothing for CoalBoard to arbitrate, cue stays out');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

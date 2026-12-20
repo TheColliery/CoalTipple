@@ -25,7 +25,7 @@ import os from 'node:os';
 import { parseJsonc } from './jsonc.mjs';
 import { readConfigBounded } from './config-bound.mjs';
 import { containedPath, resolveAsOpened } from './contain.mjs';
-import { fableValue } from './fable-consent.mjs';
+import { fableValue, startFolder } from './fable-consent.mjs';
 import { refuseIfReadOnly } from './readonly-refusal.mjs'; // T-29mj-2: a target with no write bit is refused by name before any temp file exists
 import { findMarkedRoot } from './project-root.cjs';
 import { renameWithRetry } from './rename-retry.mjs'; // the one bounded rename retry (also used by classify.mjs writeRankingAtomic)
@@ -60,8 +60,9 @@ export function globalConfigPath(home = os.homedir()) {
   return path.join(claudeBaseDir(home), '.coaltipple.json');
 }
 
-// Where the session started: CLAUDE_PROJECT_DIR where the host sets it, else the working folder.
-export const sessionStart = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+// Where the session started: CLAUDE_PROJECT_DIR where the host sets it, else the payload's cwd where a hook names one, else the working folder.
+// The same chain the consent's folder begins from (fable-consent.mjs's startFolder): the project file and the consent never name two folders.
+export const sessionStart = (payloadCwd) => startFolder(payloadCwd);
 
 // The project root, from the one shared walk (project-root.cjs): inside home the nearest .git, stopping at home; outside home
 // only a .git of the start folder, or one above it that is yours. Nothing found: the start folder itself. git is OPTIONAL.
