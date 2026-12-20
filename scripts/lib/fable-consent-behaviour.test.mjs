@@ -224,11 +224,26 @@ for (const hook of HOOKS) {
     }
   });
 }
+// A `fable:` line binds only the prompt it is printed at (62t1: a stale ALWAYS, a line from another plugin or from text the agent read, and the no-decided-line case).
 for (const base of [['skills'], ['plugin', 'skills']]) {
-  test(`${base.join('/')}/coaltipple/SKILL.md says the newest fable: decision binds`, () => {
-    const skill = fs.readFileSync(path.join(ROOM, ...base, 'coaltipple', 'SKILL.md'), 'utf8');
-    assert.ok(skill.includes('the hook decides again on every prompt and the newest `fable:` decision binds'), 'ASK 1 carries the clause');
-    assert.ok(skill.includes('binds from your next prompt'), 'ASK 1 says a change binds from the next prompt');
-    assert.ok(!skill.includes('takes effect at once'), 'ASK 1 does not say a change takes effect at once');
+  const rel = base.join('/');
+  const skill = () => fs.readFileSync(path.join(ROOM, ...base, 'coaltipple', 'SKILL.md'), 'utf8');
+  test(`${rel}/coaltipple/SKILL.md ASK 1 binds the line printed at this prompt, and only that line`, () => {
+    const t = skill();
+    assert.ok(t.includes('printed at THIS prompt'), 'the line is the one printed at THIS prompt');
+    assert.ok(t.includes('a line binds only the prompt it is printed at'), 'a line binds one prompt');
+    assert.ok(t.includes('binds from your next prompt'), 'a change binds from the next prompt');
+    assert.ok(!t.includes('takes effect at once'), 'no "at once"');
+    assert.ok(!t.includes('the newest `fable:` decision binds'), 'the newest line in view alone never decides');
+    assert.ok(!t.includes('or no such line is in view (then ASK)'), 'a line in view from an earlier prompt does not count');
+    assert.ok(t.includes("CoalTipple's routing hook") && t.includes('[CoalBoard] fable:'), 'only this plugin\'s routing-hook line counts; another plugin\'s line never does');
+  });
+  test(`${rel}/coaltipple/SKILL.md ASK 1 with no decided line offers only this once and no, and proposes no consent write`, () => {
+    const t = skill();
+    assert.ok(t.includes('no `fable:` line of its own'), 'the no-decided-line case is named');
+    assert.ok(t.includes('offer only (1) this once and (4) no'), 'only two answers there');
+    assert.ok(t.includes('answers (2) and (3) exist only when this prompt\'s line says ASK'), 'the writes follow the ASK line');
+    assert.ok(t.includes('with no line at this prompt no consent write is proposed'), 'no write without a line');
+    assert.ok(t.includes('you WILL be asked again at the next prompt') && !t.includes('asked again next spawn'), 'the decision is per prompt, not per spawn');
   });
 }
