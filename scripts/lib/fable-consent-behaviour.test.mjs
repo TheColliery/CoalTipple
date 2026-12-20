@@ -115,15 +115,15 @@ function configure(s, ...args) {
 }
 const projectFile = (s) => path.join(s.proj, '.claude', 'coal', 'coaltipple.json');
 
-// The script path the refusal prints, read back the way the user's shell reads it: POSIX single quotes (a quote is written '\\''); on Windows double quotes, or single quotes with a quote doubled.
+// The script path the refusal prints for a safe path: node "<path>" --fableConsent true (t613).
 function printedScript(stderr) {
-  const m = stderr.match(/is node ((?:'(?:[^']|'\\''|'')*'|"[^"]*")) --fableConsent true \(it runs/);
+  const m = stderr.match(/is node "([^"]*)" --fableConsent true \(it runs/);
   assert.ok(m, stderr);
-  const inner = m[1].slice(1, -1);
-  if (m[1][0] === '"') return inner;
-  return process.platform === 'win32' ? inner.replaceAll("''", "'") : inner.replaceAll("'\\''", "'");
+  return m[1];
 }
-test('configure.mjs --project --fableConsent true writes nothing and says where each answer goes', (t) => {
+test('configure.mjs --project --fableConsent true writes nothing and says where each answer goes', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  if (quotePath(CONFIGURE) === null) { t.skip('this checkout path holds a character off the safe list, so no command is printed (the words leg covers it): ' + CONFIGURE); return; }
   const s = sandbox(t, null, null);
   const r = configure(s, '--project', '--fableConsent', 'true');
   assert.equal(r.status, 1);
@@ -140,44 +140,102 @@ test('configure.mjs --project --fableConsent true writes nothing and says where 
   assert.equal(again.status, 0, again.stderr);
   assert.match(fs.readFileSync(path.join(s.home, '.claude', '.coaltipple.json'), 'utf8'), /"fableConsent"\s*:\s*true/);
 });
-// T-62t3-2: the command the refusal prints is quoted for the shell the user is on, so a $ or a backtick in the script's path is a name and never an expansion.
+// t613 (and T-62t3-2): the refusal prints a command only for a script path made of the safe characters, inside plain double quotes (the same text in cmd.exe, PowerShell and sh).
+// Any other path gets plain words that name the script and its folder, and no command.
 const WEIRD = 'we$HOME\u0060touch ct-marker\u0060\u0027q';
-test('configure.mjs --project --fableConsent true prints a command whose path survives a $, a backtick and a quote in it', (t) => {
-  const s = sandbox(t, null, null);
-  const weird = path.join(s.base, WEIRD, 'scripts');
-  fs.mkdirSync(path.join(weird, 'lib'), { recursive: true });
-  fs.copyFileSync(CONFIGURE, path.join(weird, 'configure.mjs'));
+function copyConfigure(s, folderName) {
+  const scripts = path.join(s.base, folderName, 'scripts');
+  fs.mkdirSync(path.join(scripts, 'lib'), { recursive: true });
+  fs.copyFileSync(CONFIGURE, path.join(scripts, 'configure.mjs'));
   const lib = path.join(ROOM, 'scripts', 'lib');
-  for (const f of fs.readdirSync(lib)) if (/\.(mjs|cjs)$/.test(f) && !f.endsWith('.test.mjs')) fs.copyFileSync(path.join(lib, f), path.join(weird, 'lib', f));
-  const copy = path.join(weird, 'configure.mjs');
-  // configure.mjs reads the factory file at <its folder>/../platform-configs/.coaltipple.json: the copy holds it too, so the command the shell runs below is a whole run.
-  fs.mkdirSync(path.join(weird, '..', 'platform-configs'));
-  fs.copyFileSync(path.join(ROOM, 'platform-configs', '.coaltipple.json'), path.join(weird, '..', 'platform-configs', '.coaltipple.json'));
-  const whole = spawnSync(process.execPath, [copy, '--fableConsent', 'true', '--list'], { cwd: s.base, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
-  assert.equal(whole.status, 0, 'the copy runs whole on every platform: ' + whole.stderr);
-  const r = spawnSync(process.execPath, [copy, '--project', '--fableConsent', 'true'], { cwd: s.proj, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
+  for (const f of fs.readdirSync(lib)) if (/\.(mjs|cjs)$/.test(f) && !f.endsWith('.test.mjs')) fs.copyFileSync(path.join(lib, f), path.join(scripts, 'lib', f));
+  // configure.mjs reads the factory file at <its folder>/../platform-configs/.coaltipple.json: the copy holds it too, so the copy runs whole.
+  fs.mkdirSync(path.join(scripts, '..', 'platform-configs'));
+  fs.copyFileSync(path.join(ROOM, 'platform-configs', '.coaltipple.json'), path.join(scripts, '..', 'platform-configs', '.coaltipple.json'));
+  return path.join(scripts, 'configure.mjs');
+}
+const refuse = (s, script) => spawnSync(process.execPath, [script, '--project', '--fableConsent', 'true'], { cwd: s.proj, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
+test('configure.mjs --project --fableConsent true prints no command for a script path holding a $, a backtick and a quote; it names the script and its folder in words', (t) => {
+  const s = sandbox(t, null, null);
+  const copy = copyConfigure(s, WEIRD);
+  const r = refuse(s, copy);
   assert.equal(r.status, 1, r.stderr);
-  assert.equal(printedScript(r.stderr), copy, r.stderr);
-  if (process.platform === 'win32') return; // the string form is asserted above; the shell leg below runs on the ubuntu and macOS legs of CI only
-  const cmd = r.stderr.match(/is (node (?:'(?:[^']|'\\'')*'|"[^"]*") --fableConsent true) \(it runs/)[1];
-  const sh = spawnSync('sh', ['-c', cmd + ' --list'], { cwd: s.base, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
-  assert.equal(sh.status, 0, sh.stderr);
-  assert.equal(fs.existsSync(path.join(s.base, 'ct-marker')), false, 'the backtick in the path was not run');
+  assert.ok(!/node\s+["']/.test(r.stderr), 'no command shape: ' + r.stderr);
+  assert.match(r.stderr, /no command is shown/);
+  assert.match(r.stderr, /configure\.mjs/);
+  assert.ok(r.stderr.includes(JSON.stringify(path.dirname(copy))), 'the folder is named in words: ' + r.stderr);
+  assert.equal(r.stderr.trimEnd().split(/\r?\n/).length, 1, 'one line');
+  assert.equal(fs.existsSync(path.join(s.base, 'ct-marker')), false);
 });
-test('shellQuote: POSIX takes single quotes; Windows takes double quotes, and single quotes where a $, a backtick, a % or a " is in the path', async () => {
-  const { shellQuote } = await import('./shell-quote.mjs');
-  const odd = "/tmp/a b/$HOME/\u0060id\u0060/it's";
-  assert.equal(shellQuote(odd, 'linux'), "'/tmp/a b/$HOME/\u0060id\u0060/it'\\''s'");
-  assert.equal(shellQuote('C:\\Users\\a b\\x.mjs', 'win32'), '"C:\\Users\\a b\\x.mjs"');
-  assert.equal(shellQuote('C:\\u\\$HOME\\it\u0027s\\x.mjs', 'win32'), "'C:\\u\\$HOME\\it''s\\x.mjs'");
-  assert.equal(shellQuote('C:\\u\\100%\\x.mjs', 'win32'), "'C:\\u\\100%\\x.mjs'");
+test('configure.mjs --project --fableConsent true prints node "<path>" --fableConsent true for a safe script path, and that command runs from any folder', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  const s = sandbox(t, null, null);
+  if (quotePath(s.base) === null) { t.skip('the runner temp folder holds a character off the safe list: ' + s.base); return; }
+  const copy = copyConfigure(s, 'safe copy');
+  const r = refuse(s, copy);
+  assert.equal(r.status, 1, r.stderr);
+  const m = r.stderr.match(/is node "([^"]*)" --fableConsent true \(it runs/);
+  assert.ok(m, r.stderr);
+  assert.equal(m[1], copy);
+  const elsewhere = path.join(s.base, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  const again = spawnSync(process.execPath, [m[1], '--fableConsent', 'true'], { cwd: elsewhere, env: sandboxEnv(s.home), encoding: 'utf8', timeout: 60000 });
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(fs.readFileSync(path.join(s.home, '.claude', '.coaltipple.json'), 'utf8'), /"fableConsent"\s*:\s*true/);
 });
-test('shellQuote: a POSIX shell reads the quoted path back as the same text (POSIX legs only)', async (t) => {
-  if (process.platform === 'win32') { t.skip('no POSIX shell on this runner; the ubuntu and macOS legs of CI run it'); return; }
-  const { shellQuote } = await import('./shell-quote.mjs');
-  const odd = "/tmp/a b/$HOME/\u0060id\u0060/it's \\ x";
-  const r = spawnSync('sh', ['-c', 'printf %s ' + shellQuote(odd, 'linux')], { encoding: 'utf8', timeout: 30000 });
-  assert.equal(r.stdout, odd);
+test('quotePath: a path of ASCII letters, digits and space _ - . : / \\ is quoted in plain double quotes; every other path gets null', async () => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  for (const p of ['/home/a b/_x-1.y/scripts/configure.mjs', 'C:\\Users\\a b\\x.mjs', 'C:\\ct 63\\Az09_-.:/x\\configure.mjs']) assert.equal(quotePath(p), `"${p}"`);
+  const off = ['$', '&', '\u0060', '%', '^', '!', "'", '"', '(', ')', ';', '|', '<', '>', '\n', '\t', '*', '?', '[', ']', '{', '}', '#', '~', '@', '=', '+', ',', '\u2018', '\u2019', '\u201C', '\u201D', '\u00E9'];
+  for (const c of off) assert.equal(quotePath(`/tmp/a${c}b/x.mjs`), null, JSON.stringify(c));
+  for (const p of ['\\\\srv\\share\\configure.mjs', 'C:\\ct63\\', 'C:\\a\\\\b', '', '\\\\?\\C:\\x']) assert.equal(quotePath(p), null, JSON.stringify(p));
+  assert.equal(quotePath(undefined), null);
+});
+// The parse legs: a safe path's printed command arrives as ONE argument in each shell. A shell is used only when probing for it succeeds (never by platform name).
+const SAFE_SAMPLES = ['C:\\ct 63\\Az09_-.:/x\\configure.mjs', '/home/a b/_x-1.y/scripts/configure.mjs', 'C:\\Users\\a b\\x.mjs'];
+function shellRig(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-shellq-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const env = sandboxEnv(dir);
+  for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
+  const probe = (cmd, args) => { const r = spawnSync(cmd, args, { env, encoding: 'utf8', timeout: 20000 }); return !r.error && r.status === 0; };
+  return { dir, env, probe };
+}
+test('a safe path\'s printed command is one argument in cmd.exe', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  const { dir, env, probe } = shellRig(t);
+  if (!probe('cmd.exe', ['/d', '/c', 'exit 0'])) { t.skip('cmd.exe is not on this runner'); return; }
+  const argsCmd = path.join(dir, 'args.cmd');
+  fs.writeFileSync(argsCmd, '@echo off\r\necho ARGS 1=[%~1] 2=[%~2] 3=[%~3] 4=[%~4]\r\n');
+  for (const p of SAFE_SAMPLES) {
+    const r = spawnSync('cmd.exe', ['/d', '/c', `call "${argsCmd}" ${quotePath(p)} --fableConsent true`], { env, encoding: 'utf8', timeout: 30000, windowsVerbatimArguments: true });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.split(/\r?\n/).filter(Boolean), [`ARGS 1=[${p}] 2=[--fableConsent] 3=[true] 4=[]`], p);
+  }
+});
+test('a safe path\'s printed command is one statement and one argument in PowerShell 5.1', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  const { dir, env, probe } = shellRig(t);
+  if (!probe('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'])) { t.skip('powershell.exe is not on this runner'); return; }
+  const ps1 = path.join(dir, 'parse.ps1');
+  fs.writeFileSync(ps1, 'param($p)\n$t=$null;$e=$null\n$ast=[System.Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText($p),[ref]$t,[ref]$e)\n$c=$ast.EndBlock.Statements[0].PipelineElements[0].CommandElements\n"statements=$($ast.EndBlock.Statements.Count) errors=$($e.Count) args=$($c.Count) arg1=$($c[1].Value)"\n');
+  for (const p of SAFE_SAMPLES) {
+    const line = path.join(dir, 'line.txt');
+    fs.writeFileSync(line, `node ${quotePath(p)} --fableConsent true`);
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1, line], { env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), `statements=1 errors=0 args=4 arg1=${p}`, p);
+  }
+});
+test('a safe path\'s printed command is one argument in a POSIX shell (the ubuntu and macOS legs of CI)', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  const { env, probe } = shellRig(t);
+  if (!probe('sh', ['-c', 'exit 0'])) { t.skip('sh is not on this runner'); return; }
+  for (const p of SAFE_SAMPLES) {
+    const r = spawnSync('sh', ['-c', `printf "%s|" ${quotePath(p)} --fableConsent true`], { env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, `${p}|--fableConsent|true|`, p);
+  }
 });
 test('configure.mjs --project --fableConsent never and false are written; your own file takes true', (t) => {
   const s = sandbox(t, null, null);

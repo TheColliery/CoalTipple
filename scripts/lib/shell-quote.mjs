@@ -1,8 +1,7 @@
-// shellQuote(text, platform): one argument quoted for the shell the user pastes it into, so a $ or a backtick in a path is a name and never an expansion (T-62t3-2).
-// POSIX: single quotes, a quote written '\''. Windows: double quotes work in cmd and PowerShell; where the text holds a $, a backtick, a % or a "
-// they would expand or end the string, so the PowerShell single-quote form is used (a quote doubled); cmd has no way to quote those characters.
-export function shellQuote(text, platform = process.platform) {
-  const s = String(text);
-  if (platform !== 'win32') return `'${s.replaceAll("'", "'\\''")}'`;
-  return /[$`%"]/.test(s) ? `'${s.replaceAll("'", "''")}'` : `"${s}"`;
+// quotePath(text): the path inside plain double quotes, or null. A printed command is offered for pasting only when every character is one that cmd.exe, PowerShell and sh
+// all read as a name inside double quotes: ASCII letters, digits, space and _ - . : / \, and a backslash is never doubled and never last (sh reads \\ as one, and a trailing \
+// ends the quote). Any other path gets no command, so no character of it is ever left for a shell to read as more than a name (t613).
+export function quotePath(text) {
+  if (typeof text !== 'string' || !/^[A-Za-z0-9 _.:/\\-]+$/.test(text) || text.includes('\\\\') || text.endsWith('\\')) return null;
+  return `"${text}"`;
 }
