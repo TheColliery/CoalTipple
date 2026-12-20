@@ -353,6 +353,15 @@ for (const hook of HOOKS) {
     fs.writeFileSync(store, m[2]);
     assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (for this prompt only: your answer for this folder)'));
   });
+  test(`${label}: a folder record with no inode (null) is no record where the folder has an inode (T-62t1-5)`, (t) => {
+    const s = sandbox(t, null, null);
+    const real = fs.realpathSync.native(s.proj);
+    if (inoOf(real) === null) { t.skip('this volume reports no inode, so a record with no inode legitimately counts here'); return; }
+    fs.writeFileSync(recordFile(s), JSON.stringify({ schema: 1, folders: { [real]: { ino: null, at: '2026-12-20' } } }));
+    assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ASK (for this prompt only: no answer of yours is on record)'), 'a null record does not count for a folder with an inode');
+    fs.writeFileSync(recordFile(s), JSON.stringify({ schema: 1, folders: { [real]: { ino: inoOf(real), at: '2026-12-20' } } }));
+    assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (for this prompt only: your answer for this folder)'), 'the entry with its inode counts');
+  });
   test(`${label}: a session folder whose real path cannot be read gets an ASK without answer (2) and says why (T-58t2-1)`, (t) => {
     const s = sandbox(t, null, null);
     const gone = path.join(s.base, 'no-such-folder');
