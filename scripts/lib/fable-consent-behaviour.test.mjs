@@ -111,7 +111,17 @@ test('configure.mjs --project --fableConsent true writes nothing and says where 
   assert.equal(fs.existsSync(projectFile(s)), false);
   assert.match(r.stderr, /only to false or never/);
   assert.match(r.stderr, /answer \(2\)/);
-  assert.match(r.stderr, /configure\.mjs --fableConsent true/);
+  // the command it prints runs from any folder (T-62t1-2): the script's own absolute path, quoted
+  const m = r.stderr.match(/is node ("(?:[^"\\]|\\.)*") --fableConsent true/);
+  assert.ok(m, r.stderr);
+  const script = JSON.parse(m[1]);
+  assert.equal(script, CONFIGURE);
+  const elsewhere = path.join(s.base, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  const env = sandboxEnv(s.home);
+  const again = spawnSync(process.execPath, [script, '--fableConsent', 'true'], { cwd: elsewhere, env, encoding: 'utf8', timeout: 60000 });
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(fs.readFileSync(path.join(s.home, '.claude', '.coaltipple.json'), 'utf8'), /"fableConsent"\s*:\s*true/);
 });
 test('configure.mjs --project --fableConsent never and false are written; your own file takes true', (t) => {
   const s = sandbox(t, null, null);
