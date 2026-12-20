@@ -113,11 +113,11 @@ test('contextFiles: an absolute entry reaching the project through a link is tol
   const s = sandbox(t, null, null);
   const lnk = path.join(s.base, 'lnk');
   try { fs.symlinkSync(s.proj, lnk, 'junction'); } catch (e) { t.skip('no link can be made here: ' + e.code); return; }
-  const entries = [lnk + path.sep + 'docs' + path.sep + '..' + path.sep + 'a.md', lnk + '/sub/../docs/a.md'];
+  const entries = [lnk + path.sep + 'docs' + path.sep + '..' + path.sep + 'a.md', lnk + '/sub/../docs/a.md', lnk + '/docs/../not-yet.md']; // the last names a file that does not exist yet
   fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: entries }));
   const { cfg, notices } = load(s);
   assert.deepEqual(cfg.contextFiles, []);
-  assert.deepEqual(notices, [line(entries[0], 'write it as "a.md"'), line(entries[1], 'write it as "docs/a.md"')]);
+  assert.deepEqual(notices, [line(entries[0], 'write it as "a.md"'), line(entries[1], 'write it as "docs/a.md"'), line(entries[2], 'write it as "not-yet.md"')]);
 });
 test('contextFiles: a \\?\ spelling of a folder inside the project is told its project-relative spelling (Windows only)', (t) => {
   if (process.platform !== 'win32') { t.skip('the \\?\ form exists on Windows only; CI covers it on the windows leg'); return; }
