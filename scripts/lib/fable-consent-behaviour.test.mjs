@@ -184,17 +184,31 @@ for (const hook of HOOKS) {
       assert.doesNotMatch(start, /once\/always-this-project\/no/);
     });
   }
-  test(`${label}: a folder made again at the same path is asked again, and a payload folder is used when the host names none`, (t) => {
+  test(`${label}: a folder made again at the same path is asked again (the record's inode is not the folder's)`, (t) => {
     const s = sandbox(t, null, null);
     const real = fs.realpathSync.native(s.proj);
-    fs.writeFileSync(path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json'), JSON.stringify({ schema: 1, folders: { [real]: { ino: '1', at: '2026-12-18' } } }));
+    const ino = fs.statSync(real, { bigint: true }).ino;
+    if (ino === 0n) { t.skip('this volume reports no inode (0), so the inode leg cannot be exercised'); return; }
+    fs.writeFileSync(path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json'), JSON.stringify({ schema: 1, folders: { [real]: { ino: String(ino + 1n), at: '2026-12-18' } } }));
     const out = hookOut(hook, EVENTS[1], s);
-    if (/^\d+$/.test(String(fs.statSync(real, { bigint: true }).ino)) && fs.statSync(real, { bigint: true }).ino !== 0n) assert.ok(out.includes('fable: ASK (decided now: your answer for this folder)') === false && out.includes('fable: ASK (decided now: no answer of yours is on record)'), 'another inode: asked again');
+    assert.ok(out.includes('fable: ASK (decided now: no answer of yours is on record)'), 'another inode: asked again');
+    fs.writeFileSync(path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json'), JSON.stringify({ schema: 1, folders: { [real]: { ino: String(ino), at: '2026-12-18' } } }));
+    assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (decided now: your answer for this folder)'), 'the same inode: the record holds');
+  });
+  test(`${label}: the payload's folder is the session folder when the host names none (T-58t1-2)`, (t) => {
+    const s = sandbox(t, null, null);
+    const real = fs.realpathSync.native(s.proj);
+    fs.writeFileSync(path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json'), JSON.stringify({ schema: 1, folders: { [real]: { ino: null, at: '2026-12-18' } } }));
+    const elsewhere = path.join(s.base, 'elsewhere');
+    fs.mkdirSync(elsewhere);
     const env = sandboxEnv(s.home);
     for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
-    const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ ...EVENTS[1], cwd: real }), cwd: s.proj, env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS });
-    assert.equal(r.status, 0, r.stderr);
-    assert.ok(r.stdout.includes('fable: '), 'the payload folder is read when CLAUDE_PROJECT_DIR is not set');
+    const run = (payload) => spawnSync(process.execPath, [hook], { input: JSON.stringify(payload), cwd: elsewhere, env, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS });
+    const named = run({ ...EVENTS[1], cwd: real });
+    assert.equal(named.status, 0, named.stderr);
+    assert.ok(named.stdout.endsWith(' fable: ALWAYS (decided now: your answer for this folder)'), 'the payload folder carries the record: ' + named.stdout);
+    const none = run({ ...EVENTS[1] });
+    assert.ok(none.stdout.includes('fable: ASK (decided now: no answer of yours is on record)'), 'with no payload folder the process folder is read, which has no record');
   });
 }
 
@@ -303,6 +317,17 @@ for (const hook of HOOKS) {
     fs.writeFileSync(store, m[2]);
     assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (decided now: your answer for this folder)'));
     assert.ok(!line.includes('(3) always') || line.includes('on (3) set "fableConsent": true in "'), 'answer (3) is spelled too');
+  });
+  test(`${label}: a session folder whose real path cannot be read gets an ASK without answer (2) and says why (T-58t2-1)`, (t) => {
+    const s = sandbox(t, null, null);
+    const gone = path.join(s.base, 'no-such-folder');
+    for (const ev of EVENTS) {
+      const out = spawnHook(s, ev, { cwd: s.proj, env: { CLAUDE_PROJECT_DIR: gone } });
+      if (ev === EVENTS[0]) assert.ok(out.includes('ASK before any fable-family worker, one question with three options: (1) this once'), out);
+      assert.ok(out.includes('Answer (2) is not offered: the real path of this folder could not be read'), out);
+      assert.ok(!out.includes('(2) always in this project') && !out.includes('an entry for this folder') && !out.includes('write it whole as'), 'no entry is spelled');
+      assert.ok(out.includes('on (3) set') || out.includes('On (3) set'), 'answer (3) is still spelled');
+    }
   });
   test(`${label}: the ASK line says plainly when answer (2) or (3) cannot take effect (T-58t3-3)`, (t) => {
     const project = 'Note: this project file says false, so you are asked every time; answers (2) and (3) take effect only once that false is gone.';

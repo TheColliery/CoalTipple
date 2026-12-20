@@ -135,7 +135,7 @@ test('fableConsent takes true, false or never (the top fable rung\'s consent)', 
   const spec = specOf('fableConsent');
   assert.ok(spec, 'fableConsent spec exists');
   assert.equal(spec.type, 'consent');
-  assert.equal(validateValue(spec, true), null);       // consent granted (always-this-project)
+  assert.equal(validateValue(spec, true), null);       // consent granted (always in every project: your own file's true)
   assert.equal(validateValue(spec, false), null);      // ask each time (default / unset)
   assert.equal(validateValue(spec, 'never'), null);
   assert.match(validateValue(spec, 'yes'), /true, false or "never"/); // anything else is rejected loud

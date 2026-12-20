@@ -365,9 +365,11 @@ function applySaferValueWins(merged, global, project, root, notices) {
 // `contextFiles`: your own entries always count, as written. A project entry counts only when the path the OS opens for it (resolveAsOpened: each link followed before the next `..`,
 // relative entries read from the project root) lies strictly inside that project; the entry is then KEPT as that resolved absolute path, so the path that was checked is the path that is used.
 // Anything that does not resolve, or sits outside, is dropped; an entry with a ".." segment is dropped on its text (hasDotDot) before any resolve.
+// The text check every project entry passes before any resolve (an entry with a ".." segment is judged on its text and never resolved; a drive-letter path that this platform does not read as absolute is
+// never project-relative). The "write it as" advice below is fed back through this same check, so it never names a spelling the loader refuses again.
+const textRefused = (e) => typeof e !== 'string' || !e.trim() || hasDotDot(e) || e.startsWith('~') || (/^[A-Za-z]:/.test(e) && !path.isAbsolute(e));
 function projectEntryResolved(root, entry) {
-  if (typeof entry !== 'string' || hasDotDot(entry)) return null; // an entry with a ".." segment is judged on its text and never resolved
-  if (typeof entry !== 'string' || !entry.trim() || entry.startsWith('~') || (/^[A-Za-z]:/.test(entry) && !path.isAbsolute(entry))) return null; // a drive-letter path that this platform does not read as absolute is never project-relative
+  if (textRefused(entry)) return null;
   let realRoot;
   try { realRoot = fs.realpathSync.native(root); } catch { return null; }
   const real = resolveAsOpened(root, entry);
@@ -400,7 +402,7 @@ export function contextFilesNotice(entry, root) {
   const inside = insideSpelling(entry, root);
   if (inside !== null) straight = inside;
   const outside = inside === null && (straight === '..' || straight.startsWith('../') || path.posix.isAbsolute(straight) || /^[A-Za-z]:/.test(entry));
-  return `contextFiles entry ${JSON.stringify(entry)} not counted: contains ".."; ${outside ? 'it points outside the project' : `write it as ${JSON.stringify(straight)}`}`;
+  return `contextFiles entry ${JSON.stringify(entry)} not counted: contains ".."; ${outside ? 'it points outside the project' : textRefused(straight) ? 'no straight spelling of it is counted either; write a path without ".." segments, "~" or a drive letter' : `write it as ${JSON.stringify(straight)}`}`;
 }
 function clampContextFiles(global, project, root, notices) {
   const mine = Array.isArray(global.contextFiles) ? global.contextFiles : [];

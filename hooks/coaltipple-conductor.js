@@ -274,6 +274,7 @@ const q = (s) => JSON.stringify(String(s)).replace(/[\x7f-\x9f\u2028\u2029]/g, (
 // What answers (2) and (3) write, spelled for this folder.
 function fableWrites(state) {
   const { folder, ino } = state;
+  if (folder === null) return `Answer (2) is not offered: the real path of this folder could not be read, so no entry can be keyed on it. On (3) set "fableConsent": true in ${q(path.join(claudeBaseDir(), '.coaltipple.json'))}. Never write the answer into a project file.`;
   const entry = folder === null ? 'an entry for this folder' : `${q(folder)}: {"ino": ${ino === null ? 'null' : q(ino)}, "at": ${q(todayISO(Date.now()))}}`;
   return `On (2), if ${q(fableStorePath())} does not exist yet, write it whole as {"schema": 1, "folders": {${entry}}}; if it exists, add only ${entry} under "folders"; on (3) set "fableConsent": true in ${q(path.join(claudeBaseDir(), '.coaltipple.json'))}. Never write the answer into a project file.`;
 }
@@ -291,7 +292,8 @@ function fableLine(state) {
   const { folder, decision } = state;
   if (decision.answer === 'always') return `fable (the top rung, real money): ALWAYS (${decision.why}): a fable-family worker starts without a question.`;
   if (decision.answer === 'never') return `fable (the top rung, real money): NEVER (${decision.why}): no fable-family worker; stay at the rung below fable.`;
-  const where = folder === null ? 'this folder' : `this folder ${q(folder)}`;
+  const where = `this folder ${q(folder)}`;
+  if (folder === null) return `fable (the top rung, real money): ASK before any fable-family worker, one question with three options: (1) this once, nothing stored (recommended); (3) always in every project, including repositories you clone later (real money each time); (4) no. ${fableWrites(state)}${fableBlocked()}`;
   return `fable (the top rung, real money): ASK before any fable-family worker, one question with four options: (1) this once, nothing stored (recommended); (2) always in this project, meaning ${where}; (3) always in every project, including repositories you clone later (real money each time); (4) no. ${fableWrites(state)}${fableBlocked()}`;
 }
 // SAFER-VALUE-WINS (hooks-safety.md §9): a project .coaltipple.json arrives WITH A
