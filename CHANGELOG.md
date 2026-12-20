@@ -2,6 +2,22 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [2.0.2] - 2026-12-21
+
+a consent or routing value you wrote that cannot be read asks or switches off
+
+### Changed
+- `SKILL.md` states how the agent reads the two own-file values fixed below. Named residuals, at prose strength: a line that another program you installed prints under CoalTipple's prefix is not told apart by the agent (T-63t2-1, T-63t2-2); after a move with `/cd` answer (2) records the folder the session started in (T-63t2-3); after a resume or a compaction more than one session-start text can be in view (T-63t2-4); an own `mode` value outside its set counts as the schema default `auto` (T-63t2-7, a ruling is owed).
+
+### Fixed
+- An own `fableConsent` value that is not `true`, `false` or `never` asks, whatever the folder store says.
+- An own `enableRouting` or `routing` value that is not `true` switches routing off.
+- An absolute `contextFiles` entry that reaches the project through a link or a short folder name is told its project-relative spelling, not that it points outside the project (T-58t4-2).
+- The `configure.mjs --project --fableConsent true` command the hook prints quotes its path for the shell you use (T-62t3-2).
+
+### Security
+- [GHSA-5j4q-9pqj-jwrp](https://github.com/TheColliery/CoalTipple/security/advisories/GHSA-5j4q-9pqj-jwrp): published 2026-12-20, medium severity; affected `>= 1.3.0, < 2.0.0`; patched in 2.0.0; CVE requested.
+
 ## [2.0.1] - 2026-12-20
 
 a fable: line binds only the prompt it is printed at
