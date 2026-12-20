@@ -266,6 +266,12 @@ for (const base of [['skills'], ['plugin', 'skills']]) {
     assert.ok(!t.includes('or no such line is in view (then ASK)'), 'a line in view from an earlier prompt does not count');
     assert.ok(t.includes("CoalTipple's routing hook") && t.includes('[CoalBoard] fable:'), 'only this plugin\'s routing-hook line counts; another plugin\'s line never does');
   });
+  test(`${rel}/coaltipple: the merged-config sentence and the pins sentence name which file each key counts from (T-58t3-1)`, () => {
+    const t = skill();
+    assert.ok(t.includes('`modelTiers` counts only from your own file, and a project `contextFiles` entry counts only when its real path lies inside the project and holds no `..` segment'), 'SKILL.md names both keys');
+    const lock = fs.readFileSync(path.join(ROOM, ...base, 'coaltipple', 'references', 'lock.md'), 'utf8');
+    assert.ok(lock.includes('in their own `~/.claude/.coaltipple.json` `modelTiers:') && lock.includes("A project file's `modelTiers` counts for nothing."), 'lock.md names your own file');
+  });
   test(`${rel}/coaltipple/SKILL.md ASK 1 with no decided line offers only this once and no, and proposes no consent write`, () => {
     const t = skill();
     assert.ok(t.includes('no `fable:` line of its own'), 'the no-decided-line case is named');
