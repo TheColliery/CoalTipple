@@ -35,6 +35,13 @@ const TABLE = [
   ['a malformed record (a number) is no record', null, null, F, '77', { schema: 1, folders: { [F]: 5 } }, 'ask'],
   ['a malformed record inode (a number) is no record', null, null, F, '77', { schema: 1, folders: { [F]: { ino: 77 } } }, 'ask'],
   ['an unknown value of yours reads as absent', { fableConsent: 'yes' }, null, F, '77', null, 'ask'],
+  ['a value of yours that is not true, false or never asks whatever a folder record says ("false" as text)', { fableConsent: 'false' }, null, F, '77', STORE, 'ask'],
+  ['a value of yours that is not true, false or never asks whatever a folder record says ("no")', { fableConsent: 'no' }, null, F, '77', STORE, 'ask'],
+  ['a value of yours that is not true, false or never asks whatever a folder record says (0)', { fableConsent: 0 }, null, F, '77', STORE, 'ask'],
+  ['a value of yours that is not true, false or never asks whatever a folder record says ("Never " with a space)', { fableConsent: 'Never ' }, null, F, '77', STORE, 'ask'],
+  ['a value of yours that is not true, false or never asks whatever a folder record says (null)', { fableConsent: null }, null, F, '77', STORE, 'ask'],
+  ['a project never still wins over a value of yours that cannot be read', { fableConsent: 'no' }, { fableConsent: 'never' }, F, '77', STORE, 'never'],
+  ['a key of yours that is absent leaves the folder record in force', {}, null, F, '77', STORE, 'always'],
   ['an unknown value of a project reads as absent', null, { fableConsent: 1 }, F, '77', STORE, 'always'],
   ['an inherited name is not a record', null, null, 'constructor', '1', STORE, 'ask'],
 ];
@@ -46,6 +53,10 @@ for (const [name, user, project, folder, ino, store, expected] of TABLE) {
   });
 }
 
+test('a value of yours that cannot be read asks, and says so', () => {
+  const d = decideFable({ fableConsent: 'no' }, null, F, '77', STORE);
+  assert.deepEqual(d, { answer: 'ask', why: 'your own file holds a value I cannot read' });
+});
 test('fableValue keeps true, false and never, and reads anything else as absent', () => {
   assert.deepEqual([true, false, 'never', 'Never'].map(fableValue), [true, false, 'never', 'never']);
   assert.deepEqual(['true', 0, null, undefined, {}, 'always'].map(fableValue), [undefined, undefined, undefined, undefined, undefined, undefined]);

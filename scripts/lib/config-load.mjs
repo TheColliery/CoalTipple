@@ -351,8 +351,10 @@ function applySaferValueWins(merged, global, project, root, notices) {
   }
   for (const key of SAFER_LOWER_ONLY) {
     if (project[key] === undefined) continue;
-    merged[key] = !(project[key] === false || global[key] === false); // either file may turn the switch off; a project value never turns it back on
+    const globalOff = key === 'fastModeOnLatencyRequest' ? global[key] === false : global[key] !== undefined && global[key] !== true; // the two routing switches: your own value present and not true is off
+    merged[key] = !(project[key] === false || globalOff); // either file may turn the switch off; a project value never turns it back on
   }
+  for (const key of ['enableRouting', 'routing']) if (merged[key] !== undefined && merged[key] !== true) merged[key] = false; // your own value (a project one was merged above) present and not true is off, as the conductor reads it
   for (const key of SAFER_UNION) {
     if (project[key] === undefined) continue;
     merged[key] = [...new Set([...listOf(global[key]), ...listOf(project[key])])]; // the user's entries stay; a project adds its own

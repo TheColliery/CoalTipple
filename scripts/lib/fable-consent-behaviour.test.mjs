@@ -31,6 +31,17 @@ function sandbox(t, userCfg, projectCfg, { store } = {}) {
 const merged = ({ home, proj }) => loadMergedConfig({ cwd: proj, home });
 
 // ---- the merged settings the agent reads ----
+// E1 and E2 (63t2): the agent's read of the merge agrees with the hook's: a value of yours that cannot be read asks, and a routing switch of yours present and not true is off.
+test('the merged settings read your unreadable fableConsent as ask and your routing switch present and not true as off; a project value that is not false never lowers or lifts', (t) => {
+  const own = merged(sandbox(t, { fableConsent: 'no', enableRouting: 'false', routing: 0 }, null));
+  assert.equal(own.fableConsent, false);
+  assert.equal(own.enableRouting, false);
+  assert.equal(own.routing, false);
+  const lifted = merged(sandbox(t, { enableRouting: 'false' }, { enableRouting: true }));
+  assert.equal(lifted.enableRouting, false, 'a project true does not lift your own off');
+  const junk = merged(sandbox(t, null, { enableRouting: 'false' }));
+  assert.equal(junk.enableRouting, true, 'a project value that is not false reads as absent');
+});
 test('fableConsent: a project true with none of your own reads as ask (false)', (t) => {
   assert.equal(merged(sandbox(t, null, { fableConsent: true })).fableConsent, false);
   assert.equal(merged(sandbox(t, {}, { fableConsent: true })).fableConsent, false);
@@ -104,6 +115,14 @@ function configure(s, ...args) {
 }
 const projectFile = (s) => path.join(s.proj, '.claude', 'coal', 'coaltipple.json');
 
+// The script path the refusal prints, read back the way the user's shell reads it: POSIX single quotes (a quote is written '\\''); on Windows double quotes, or single quotes with a quote doubled.
+function printedScript(stderr) {
+  const m = stderr.match(/is node ((?:'(?:[^']|'\\''|'')*'|"[^"]*")) --fableConsent true \(it runs/);
+  assert.ok(m, stderr);
+  const inner = m[1].slice(1, -1);
+  if (m[1][0] === '"') return inner;
+  return process.platform === 'win32' ? inner.replaceAll("''", "'") : inner.replaceAll("'\\''", "'");
+}
 test('configure.mjs --project --fableConsent true writes nothing and says where each answer goes', (t) => {
   const s = sandbox(t, null, null);
   const r = configure(s, '--project', '--fableConsent', 'true');
@@ -112,9 +131,7 @@ test('configure.mjs --project --fableConsent true writes nothing and says where 
   assert.match(r.stderr, /only to false or never/);
   assert.match(r.stderr, /answer \(2\)/);
   // the command it prints runs from any folder (T-62t1-2): the script's own absolute path, quoted
-  const m = r.stderr.match(/is node ("(?:[^"\\]|\\.)*") --fableConsent true/);
-  assert.ok(m, r.stderr);
-  const script = JSON.parse(m[1]);
+  const script = printedScript(r.stderr);
   assert.equal(script, CONFIGURE);
   const elsewhere = path.join(s.base, 'elsewhere');
   fs.mkdirSync(elsewhere);
@@ -122,6 +139,40 @@ test('configure.mjs --project --fableConsent true writes nothing and says where 
   const again = spawnSync(process.execPath, [script, '--fableConsent', 'true'], { cwd: elsewhere, env, encoding: 'utf8', timeout: 60000 });
   assert.equal(again.status, 0, again.stderr);
   assert.match(fs.readFileSync(path.join(s.home, '.claude', '.coaltipple.json'), 'utf8'), /"fableConsent"\s*:\s*true/);
+});
+// T-62t3-2: the command the refusal prints is quoted for the shell the user is on, so a $ or a backtick in the script's path is a name and never an expansion.
+const WEIRD = 'we$HOME\u0060touch ct-marker\u0060\u0027q';
+test('configure.mjs --project --fableConsent true prints a command whose path survives a $, a backtick and a quote in it', (t) => {
+  const s = sandbox(t, null, null);
+  const weird = path.join(s.base, WEIRD, 'scripts');
+  fs.mkdirSync(path.join(weird, 'lib'), { recursive: true });
+  fs.copyFileSync(CONFIGURE, path.join(weird, 'configure.mjs'));
+  const lib = path.join(ROOM, 'scripts', 'lib');
+  for (const f of fs.readdirSync(lib)) if (/\.(mjs|cjs)$/.test(f) && !f.endsWith('.test.mjs')) fs.copyFileSync(path.join(lib, f), path.join(weird, 'lib', f));
+  const copy = path.join(weird, 'configure.mjs');
+  const r = spawnSync(process.execPath, [copy, '--project', '--fableConsent', 'true'], { cwd: s.proj, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(printedScript(r.stderr), copy, r.stderr);
+  if (process.platform === 'win32') return; // the string form is asserted above; the shell leg below runs on the ubuntu and macOS legs of CI only
+  const cmd = r.stderr.match(/is (node (?:'(?:[^']|'\\'')*'|"[^"]*") --fableConsent true) \(it runs/)[1];
+  const sh = spawnSync('sh', ['-c', cmd + ' --list'], { cwd: s.base, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
+  assert.equal(sh.status, 0, sh.stderr);
+  assert.equal(fs.existsSync(path.join(s.base, 'ct-marker')), false, 'the backtick in the path was not run');
+});
+test('shellQuote: POSIX takes single quotes; Windows takes double quotes, and single quotes where a $, a backtick, a % or a " is in the path', async () => {
+  const { shellQuote } = await import('./shell-quote.mjs');
+  const odd = "/tmp/a b/$HOME/\u0060id\u0060/it's";
+  assert.equal(shellQuote(odd, 'linux'), "'/tmp/a b/$HOME/\u0060id\u0060/it'\\''s'");
+  assert.equal(shellQuote('C:\\Users\\a b\\x.mjs', 'win32'), '"C:\\Users\\a b\\x.mjs"');
+  assert.equal(shellQuote('C:\\u\\$HOME\\it\u0027s\\x.mjs', 'win32'), "'C:\\u\\$HOME\\it''s\\x.mjs'");
+  assert.equal(shellQuote('C:\\u\\100%\\x.mjs', 'win32'), "'C:\\u\\100%\\x.mjs'");
+});
+test('shellQuote: a POSIX shell reads the quoted path back as the same text (POSIX legs only)', async (t) => {
+  if (process.platform === 'win32') { t.skip('no POSIX shell on this runner; the ubuntu and macOS legs of CI run it'); return; }
+  const { shellQuote } = await import('./shell-quote.mjs');
+  const odd = "/tmp/a b/$HOME/\u0060id\u0060/it's \\ x";
+  const r = spawnSync('sh', ['-c', 'printf %s ' + shellQuote(odd, 'linux')], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.stdout, odd);
 });
 test('configure.mjs --project --fableConsent never and false are written; your own file takes true', (t) => {
   const s = sandbox(t, null, null);
@@ -340,6 +391,53 @@ for (const hook of HOOKS) {
     assert.ok(spawnHook(s, { ...EVENTS[1], cwd: elsewhere }, { cwd: elsewhere, env: { CLAUDE_PROJECT_DIR: real } }).endsWith(never), 'the host folder wins for both');
     // nothing names the project: neither the project file nor a record applies
     assert.ok(!spawnHook(s, { ...EVENTS[1] }, { cwd: elsewhere }).includes('NEVER'), 'the process folder is the start when nothing else is named');
+  });
+  // T-62t4-2: the case above gives the project "never", which decides before the folder record is read, so it cannot tell WHICH folder the record is taken from. These have no project override.
+  test(`${label}: with no project override the consent record is the HOST folder's when the host names one, the payload folder's when it does not (T-62t4-2)`, (t) => {
+    const s = sandbox(t, null, null);
+    const host = fs.realpathSync.native(s.proj);
+    const other = path.join(s.base, 'other');
+    fs.mkdirSync(other);
+    const otherReal = fs.realpathSync.native(other);
+    const elsewhere = path.join(s.base, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    const store = path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json');
+    const write = (...dirs) => fs.writeFileSync(store, JSON.stringify({ schema: 1, folders: Object.fromEntries(dirs.map((d) => [d, { ino: inoOf(d), at: '2026-12-20' }])) }));
+    const ALWAYS = ' fable: ALWAYS (for this prompt only: your answer for this folder)';
+    const ASK = ' fable: ASK (for this prompt only: no answer of yours is on record)';
+    const line = (payloadCwd, env) => spawnHook(s, { ...EVENTS[1], cwd: payloadCwd }, { cwd: elsewhere, env });
+    write(host); // the record is for the host folder only
+    assert.ok(line(other, { CLAUDE_PROJECT_DIR: host }).endsWith(ALWAYS), 'host folder recorded, payload folder not: ALWAYS');
+    write(otherReal); // the records reversed
+    assert.ok(line(other, { CLAUDE_PROJECT_DIR: host }).endsWith(ASK), 'payload folder recorded, host folder not: ASK');
+    assert.ok(line(other, {}).endsWith(ALWAYS), 'with no host folder named the payload folder is the start, and it is recorded: ALWAYS');
+  });
+  // E1 (63t2): a value you wrote for fableConsent that the hook cannot read never resolves to the branch that asks less, whatever a folder record says.
+  test(`${label}: a fableConsent of yours that is not true, false or never asks, even with a folder record for this folder`, (t) => {
+    for (const bad of ['no', 'false', 0, 'Never ', null, {}]) {
+      const s = sandbox(t, { fableConsent: bad }, null);
+      const real = fs.realpathSync.native(s.proj);
+      fs.writeFileSync(recordFile(s), JSON.stringify({ schema: 1, folders: { [real]: { ino: inoOf(real), at: '2026-12-20' } } }));
+      const out = hookOut(hook, EVENTS[1], s);
+      assert.ok(out.endsWith(' fable: ASK (for this prompt only: your own file holds a value I cannot read)'), JSON.stringify(bad) + ' -> ' + out);
+    }
+  });
+  // E2 (63t2): a routing switch of yours that is present and not true is off; a project's unreadable value is read as absent.
+  test(`${label}: an enableRouting or routing of yours that is present and not true switches routing off on every event (E2)`, (t) => {
+    for (const cfg of [{ enableRouting: 'false' }, { enableRouting: 0 }, { enableRouting: null }, { routing: 'no' }, { routing: 'false', enableRouting: true }]) {
+      const s = sandbox(t, cfg, null);
+      for (const ev of EVENTS) assert.equal(hookOut(hook, ev, s), '', JSON.stringify(cfg) + ' ' + ev.hook_event_name);
+    }
+    for (const cfg of [{ enableRouting: true }, { routing: true }, {}]) {
+      const s = sandbox(t, cfg, null);
+      assert.ok(hookOut(hook, EVENTS[1], s).includes('Route this turn'), JSON.stringify(cfg) + ' still routes');
+    }
+    for (const proj of [{ enableRouting: 'false' }, { routing: 0 }]) { // a project's value that is not false never lowers and never lifts: it reads as absent
+      const s = sandbox(t, null, proj);
+      assert.ok(hookOut(hook, EVENTS[1], s).includes('Route this turn'), JSON.stringify(proj) + ' in a project file reads as absent');
+    }
+    const s = sandbox(t, { enableRouting: 'false' }, { enableRouting: true });
+    assert.equal(hookOut(hook, EVENTS[1], s), '', 'a project true does not lift your own off');
   });
   test(`${label}: answer (2) given after a per-prompt ASK lands a record the next prompt reads as ALWAYS (T-58t7-3)`, (t) => {
     const s = sandbox(t, null, null);

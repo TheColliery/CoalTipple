@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
+import { shellQuote } from './lib/shell-quote.mjs'; // the one quoting of a path in a command the user pastes (T-62t3-2)
 import { loadMergedConfig, globalConfigPath, projectConfigPath, projectWriteTarget, moveLegacyAside, writeConfigAtomic, containedProjectPath, findGitRoot, sessionStart } from './lib/config-load.mjs';
 import { stripJsonc } from './lib/jsonc.mjs';
 import { readConfigBounded, MAX_CONFIG_BYTES } from './lib/config-bound.mjs';
@@ -241,7 +242,7 @@ function main() {
     const parsed = parseValue(spec, rawValue)
     if (parsed.error) { console.error(`Error: ${parsed.error}`); process.exitCode = 1; return; }
     if (toProject && spec.key === 'fableConsent' && parsed.value === true) {
-      console.error('Error: a project file may set fableConsent only to false or never. "Always in this folder" is answer (2) of the question a session asks, kept in your own store under ~/.claude; "always in every project" is node ' + JSON.stringify(fileURLToPath(import.meta.url)) + ' --fableConsent true (it runs from any folder), written to your own file. Nothing was written.');
+      console.error('Error: a project file may set fableConsent only to false or never. "Always in this folder" is answer (2) of the question a session asks, kept in your own store under ~/.claude; "always in every project" is node ' + shellQuote(fileURLToPath(import.meta.url)) + ' --fableConsent true (it runs from any folder), written to your own file. Nothing was written.');
       process.exitCode = 1; return;
     }
     edits.push([spec.key, parsed.value]);
