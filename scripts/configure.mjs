@@ -241,7 +241,7 @@ function main() {
     const parsed = parseValue(spec, rawValue)
     if (parsed.error) { console.error(`Error: ${parsed.error}`); process.exitCode = 1; return; }
     if (toProject && spec.key === 'fableConsent' && parsed.value === true) {
-      console.error('Error: a project file may set fableConsent only to false or never. "Always in this folder" is answer (2) of the question a session asks, kept in your own store under ~/.claude; "always in every project" is node scripts/configure.mjs --fableConsent true, written to your own file. Nothing was written.');
+      console.error('Error: a project file may set fableConsent only to false or never. "Always in this folder" is answer (2) of the question a session asks, kept in your own store under ~/.claude; "always in every project" is node ' + JSON.stringify(fileURLToPath(import.meta.url)) + ' --fableConsent true (it runs from any folder), written to your own file. Nothing was written.');
       process.exitCode = 1; return;
     }
     edits.push([spec.key, parsed.value]);

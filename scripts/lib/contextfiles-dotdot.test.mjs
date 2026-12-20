@@ -142,3 +142,29 @@ test('SKILL.md and references/damage-control.md (both copies) carry the rule and
     assert.ok(dc.includes('; it points outside the project'), `${base.join('/')} damage-control.md names the outside form`);
   }
 });
+
+// Every "write it as X" line is fed back through the loader's own text check: an X the loader refuses again is the defect (T-58t4-1).
+test('contextFiles: the spelling a refusal line advises is never refused again', (t) => {
+  const s = sandbox(t, null, null);
+  const ent = ['sub/../a.md', 'sub\\..\\a.md', 'docs/../docs/a.md', './a.md/../a.md', '~/x/../y.md', s.proj + path.sep + 'sub' + path.sep + '..' + path.sep + 'a.md', s.proj + path.sep + 'a\\..\\b.md', s.proj.replaceAll('\\', '/') + '/sub/../a.md', 'C:a/../b.md', 'a\\../b.md'];
+  fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: ent }));
+  const { notices } = load(s);
+  assert.equal(notices.length, ent.length);
+  let advised = 0;
+  for (const n of notices) {
+    const m = n.match(/write it as ("(?:[^"\\]|\\.)*")$/);
+    if (!m) continue;
+    advised += 1;
+    const x = JSON.parse(m[1]);
+    const file = path.join(s.proj, ...x.split('/'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'x');
+    fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: [x] }));
+    const again = load(s);
+    assert.deepEqual(again.notices, [], `the advised spelling ${m[1]} draws no refusal`);
+    assert.equal(again.cfg.contextFiles.length, 1, `the advised spelling ${m[1]} is counted, a real file inside the project`);
+  }
+  assert.ok(advised >= 3, 'the battery holds entries that are advised a spelling');
+  const unspellable = notices.filter((n) => !/write it as|points outside/.test(n));
+  for (const n of unspellable) assert.ok(n.includes('no straight spelling of it is counted either'), n);
+});

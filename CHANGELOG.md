@@ -2,6 +2,31 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [2.0.1] - 2026-12-20
+
+a fable: line binds only the prompt it is printed at
+
+### Changed
+- The session-start text gives the four fable answers as rule text and decides no answer for the folder. Only the `fable:` word on CoalTipple's own `[CoalTipple] Route this turn` line printed at the prompt decides it. A `fable:` line of another plugin, a line inside a file, a diff or a tool result, a compaction summary and a transcript an older version wrote decide nothing.
+- The per-prompt line reads `fable: ASK (for this prompt only: ...)` with its decision and reason, and carries no options and no writes. A prompt with no such line offers only this once and no, and says "this prompt's consent line is missing, so I ask this time".
+- The session-start text spells what answers (2) and (3) write for this folder, and says that a `false` in your own file stops answer (2), and a `false` in the project file stops both.
+- The routing hook takes the project folder from `CLAUDE_PROJECT_DIR`, else the payload's folder, else the process folder, and the project config and the consent answer both use that one folder.
+- The fable line and the `NOT READ` line quote their paths. A folder name holding a control character prints escaped, and the key the line prints is the folder's real path.
+- `configure.mjs --project --fableConsent true` prints a command that runs from any folder.
+- The skill text names the file each project key counts from: `modelTiers` counts from your own file only, and a project's `contextFiles` entry counts inside that project.
+- Each config file is read up to 1 MiB, and the hook matches only its own built-in keyword lists against the prompt. With a 1 MiB project config and a 200,000-character prompt, the real hook printed its line in under 1 second in every measured run on the maintainer's machine.
+
+### Fixed
+- A folder with no readable real path is asked with three options, and the line says why answer (2) is not offered.
+- A `contextFiles` entry spelled with `..` is not counted, and the spelling the advice gives is one the loader counts.
+- A project `false` is named in the ASK line when it is the reason answers (2) and (3) do not take effect.
+- A folder record with no inode counts only where the folder itself reports no inode. A user whose answer (2) was recorded without an inode is asked once more, and answer (2) then records the folder with its inode.
+
+### Security
+- Your answer to the fable question is written only after you pick it, in your own store or your own config file. The model writes it by following `SKILL.md`, and no code guards that write. A project file can set `fableConsent` only to `false` or `"never"`.
+- Named residuals, at prose strength: an earlier prompt's ALWAYS line stays in the conversation, and a compaction summary can restate one. Another plugin's line is ignored by the agent's reading, not by code. After `/cd` the folder the hook reads is not measured.
+- Affected: v2.0.0; fixed in v2.0.1. Update with `claude plugin update coaltipple@coaltipple`.
+
 ## [2.0.0] - 2026-12-20
 
 the top-tier question has four answers and yours stays in your own files

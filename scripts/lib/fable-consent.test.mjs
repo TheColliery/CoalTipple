@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { decideFable, fableValue, readFableStore, fableStorePath, sessionFolder, folderIno } from './fable-consent.mjs';
+import { decideFable, fableValue, readFableStore, fableStorePath, sessionFolder, startFolder, folderIno } from './fable-consent.mjs';
+import { sessionStart } from './config-load.mjs';
 
 const STORE = { schema: 1, folders: { '/work/app': { ino: '77', at: '2026-12-18' }, '/work/noino': { ino: null, at: '2026-12-18' } } };
 const F = '/work/app';
@@ -25,8 +26,10 @@ const TABLE = [
   ['a folder record is always for that folder', null, null, F, '77', STORE, 'always'],
   ['a folder record does not reach another folder', null, null, '/work/other', '77', STORE, 'ask'],
   ['a folder made again at the same path (another inode) is asked again', null, null, F, '78', STORE, 'ask'],
-  ['a record with no inode counts for the path', null, null, '/work/noino', '5', STORE, 'always'],
-  ['a folder with no inode counts for the path', null, null, F, null, STORE, 'always'],
+  ['a record with no inode (null) is no record where the folder has an inode', null, null, '/work/noino', '5', STORE, 'ask'],
+  ['a record with no inode (null) counts where the folder reports no inode now', null, null, '/work/noino', null, STORE, 'always'],
+  ['a record with an inode is no record where the folder reports none now', null, null, F, null, STORE, 'ask'],
+  ['a record with an inode counts on an equal inode', null, null, F, '77', STORE, 'always'],
   ['a malformed store (schema 2) is no record', null, null, F, '77', { schema: 2, folders: STORE.folders }, 'ask'],
   ['a malformed store (folders is a list) is no record', null, null, F, '77', { schema: 1, folders: [] }, 'ask'],
   ['a malformed record (a number) is no record', null, null, F, '77', { schema: 1, folders: { [F]: 5 } }, 'ask'],
@@ -73,6 +76,16 @@ test('the store sits beside the ranking, and the session folder and its inode co
   assert.equal(sessionFolder(dir, {}), dir);
   assert.equal(sessionFolder(null, {}, () => dir), dir);
   assert.equal(sessionFolder(null, { CLAUDE_PROJECT_DIR: path.join(dir, 'missing') }), null);
+  // one start folder: the project config walk and the consent begin from the same chain (T-58t8-1)
+  const saved = process.env.CLAUDE_PROJECT_DIR;
+  try {
+    delete process.env.CLAUDE_PROJECT_DIR;
+    assert.equal(sessionStart(dir), startFolder(dir));
+    assert.equal(sessionStart(dir), dir, 'the payload folder is the start when the host names none');
+    assert.equal(sessionStart(), process.cwd(), 'no payload, no host folder: the working folder');
+    process.env.CLAUDE_PROJECT_DIR = path.join(dir, 'host');
+    assert.equal(sessionStart(dir), path.join(dir, 'host'), 'the host folder wins');
+  } finally { if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = saved; }
   const ino = folderIno(dir);
   assert.ok(ino === null || /^\d+$/.test(ino));
   assert.equal(folderIno(path.join(dir, 'missing')), null);
