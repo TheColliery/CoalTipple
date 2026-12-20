@@ -9,12 +9,12 @@ a fable: line binds only the prompt it is printed at
 ### Changed
 - The session-start text gives the four fable answers as rule text and decides no answer for the folder. Only the `fable:` word on CoalTipple's own `[CoalTipple] Route this turn` line printed at the prompt decides it. A `fable:` line of another plugin, a line inside a file, a diff or a tool result, a compaction summary and a transcript an older version wrote decide nothing.
 - The per-prompt line reads `fable: ASK (for this prompt only: ...)` with its decision and reason, and carries no options and no writes. A prompt with no such line offers only this once and no, and says "this prompt's consent line is missing, so I ask this time".
-- Each ASK line spells what answer (2) and answer (3) write, and says when a project file's `false` stops them.
+- The session-start text spells what answers (2) and (3) write for this folder, and says that a `false` in your own file or the project file stops them.
 - The routing hook takes the project folder from `CLAUDE_PROJECT_DIR`, else the payload's folder, else the process folder, and the project config and the consent answer both use that one folder.
 - The fable line and the `NOT READ` line quote their paths. A folder name holding a control character prints escaped, and the key the line prints is the folder's real path.
 - `configure.mjs --project --fableConsent true` prints a command that runs from any folder.
 - The skill text names the file each project key counts from: `modelTiers` counts from your own file only, and a project's `contextFiles` entry counts inside that project.
-- The prompt line prints within 5 seconds whatever the project's config holds. Each config file is read up to 1 MiB, and the worst case measured with the real hook was 371 ms.
+- Each config file is read up to 1 MiB, and the hook matches only its own built-in keyword lists against the prompt. With a 1 MiB project config and a 200,000-character prompt, the real hook printed its line in under 1 second in every measured run on the maintainer's machine.
 
 ### Fixed
 - A folder with no readable real path is asked with three options, and the line says why answer (2) is not offered.
