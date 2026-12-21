@@ -3,6 +3,9 @@
 // prompt), one child at a time, in two arms: `pipe` (stdin is a pipe the parent writes, as the test does) and `file` (stdin is a file opened by the parent).
 // A round that does not end within --stall-ms is a STALL: the child gets SIGUSR2 (a Node diagnostic report: its JavaScript stack and its libuv handles),
 // then SIGKILL, both by that child's own pid. Where the platform has no SIGUSR2 the report is skipped, visibly.
+// The line's last field says what the signal gave: report=absent (no report file for that pid after 2 s: the main thread may be inside a syscall),
+// report=empty-stack (a report file was written and its JavaScript stack is empty: an idle event loop), or report=<frame | frame ...> (a report with frames).
+// last_stdout_bytes is the stdout size of the last round of that copy and arm: 0 means the hook printed nothing.
 // Usage: node --max-old-space-size=512 scripts/hook-stdin-witness.mjs [--rounds N] [--stall-ms N] [--deadline-ms N] [--hook <script>] [-h]
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,6 +20,8 @@ Spawns each hook copy (hooks/ and plugin/hooks/) on the 1 MiB hotKeywords config
 (pipe: stdin is a pipe the parent writes; file: stdin is a file), --rounds times each (default 30). A round with no exit after --stall-ms (default 20000) is a
 stall: SIGUSR2 for a diagnostic report (skipped on a platform with no SIGUSR2), then SIGKILL, each by that child's own pid. --deadline-ms (default 180000)
 bounds the whole run. One WITNESS line per copy and arm goes to stdout; the temp folder's path goes to stderr as WITNESS TEMP <path>.
+last_stdout_bytes= is the stdout size of the last round (0: the hook printed nothing). The last field, report=, is n/a with no stall, skipped where the
+platform has no SIGUSR2, absent when no report file appeared for the stalled child, empty-stack when a report came with no JavaScript frame, else its top frames.
 It reports and never fails: the exit code is always 0, an unknown flag included.
   --hook <script>   TEST ONLY: run this one script as the single copy named "custom" instead of the two shipped copies.`;
 
@@ -68,7 +73,8 @@ function readReport(reportsDir, pid) {
   files.sort((a, b) => fs.statSync(path.join(reportsDir, b)).mtimeMs - fs.statSync(path.join(reportsDir, a)).mtimeMs);
   try {
     const r = JSON.parse(fs.readFileSync(path.join(reportsDir, files[0]), 'utf8'));
-    const stack = Array.isArray(r.javascriptStack && r.javascriptStack.stack) ? r.javascriptStack.stack.slice(0, 6).map((s) => String(s).trim()) : [];
+    const raw = Array.isArray(r.javascriptStack && r.javascriptStack.stack) ? r.javascriptStack.stack : [];
+    const stack = raw.map((s) => String(s).trim()).filter((s) => s && s !== 'Unavailable.').slice(0, 6);
     const handles = Array.isArray(r.libuv) ? r.libuv : [];
     const active = handles.some((h) => ['pipe', 'tty', 'poll', 'fs_poll'].includes(h.type) && h.is_active);
     return { stack, active };
@@ -89,7 +95,9 @@ async function round(hook, arm, fx, o, ctx) {
   let exited = false;
   const done = new Promise((resolve) => child.on('exit', () => { exited = true; resolve(); }));
   child.on('error', () => { exited = true; });
-  child.stdout.resume();
+  let outBytes = 0;
+  child.stdout.on('data', (b) => { outBytes += b.length; });
+  const closed = new Promise((r) => child.on('close', r));
   child.stderr.resume();
   let writeDone = arm === 'pipe' ? false : null;
   if (arm === 'pipe') {
@@ -97,7 +105,7 @@ async function round(hook, arm, fx, o, ctx) {
     child.stdin.write(fx.payload, () => { writeDone = true; });
     child.stdin.end();
   }
-  const out = { ms: 0, stalled: false, deadline: false, parentWriteDone: 'n/a', stdinActive: 'n/a', top: null };
+  const out = { ms: 0, stalled: false, deadline: false, parentWriteDone: 'n/a', stdinActive: 'n/a', report: 'n/a', stdoutBytes: 0 };
   const stallTimer = timer(o.stallMs, 'stall');
   const deadlineTimer = timer(Math.max(1, ctx.deadlineAt - Date.now()), 'deadline');
   const first = await Promise.race([done.then(() => 'exit'), stallTimer.p, deadlineTimer.p]);
@@ -112,15 +120,17 @@ async function round(hook, arm, fx, o, ctx) {
         try { child.kill('SIGUSR2'); } catch { /* gone */ }
         await Promise.race([done, sleep(2000)]);
         const rep = readReport(fx.reports, child.pid);
-        if (rep) { out.top = rep.stack.length ? rep.stack.join(' | ') : 'none'; out.stdinActive = rep.active ? 'yes' : 'no'; } else { out.top = 'none'; }
+        if (rep) { out.report = rep.stack.length ? rep.stack.join(' | ') : 'empty-stack'; out.stdinActive = rep.active ? 'yes' : 'no'; } else { out.report = 'absent'; }
       } else {
-        out.top = `report skipped: no SIGUSR2 on ${process.platform}`;
+        out.report = `skipped: no SIGUSR2 on ${process.platform}`;
         out.stdinActive = 'skipped';
       }
     }
     if (!exited) { try { child.kill('SIGKILL'); } catch { /* gone */ } await Promise.race([done, sleep(5000)]); }
   }
   out.ms = Number((process.hrtime.bigint() - t0) / 1000000n);
+  await Promise.race([closed, sleep(2000)]); // stdout can still hold data after the exit event
+  out.stdoutBytes = outBytes;
   ctx.live.delete(child);
   return out;
 }
@@ -140,17 +150,18 @@ async function main() {
     console.error(`WITNESS TEMP ${fx.base}`);
     outer: for (const [label, hook] of copies) {
       for (const arm of ['pipe', 'file']) {
-        const stat = { n: 0, stalls: 0, longest: 0, first: null };
+        const stat = { n: 0, stalls: 0, longest: 0, first: null, lastBytes: 0 };
         for (let i = 0; i < o.rounds; i++) {
           if (Date.now() >= ctx.deadlineAt) { deadlineHit = true; break; }
           const r = await round(hook, arm, fx, o, ctx);
           if (r.deadline) { deadlineHit = true; break; }
           stat.n++; rounds++;
           stat.longest = Math.max(stat.longest, r.ms);
+          stat.lastBytes = r.stdoutBytes;
           if (r.stalled) { stat.stalls++; if (!stat.first) stat.first = r; }
         }
         const f = stat.first;
-        lines.push(`WITNESS ${label} ${arm} node=${process.version} platform=${process.platform}-${os.arch()} rounds=${stat.n} stalls=${stat.stalls} longest_ms=${stat.longest} parent_write_done_at_stall=${f ? f.parentWriteDone : 'n/a'} child_stdin_handle_active=${f ? f.stdinActive : 'n/a'} top=${f ? f.top : 'none'}`);
+        lines.push(`WITNESS ${label} ${arm} node=${process.version} platform=${process.platform}-${os.arch()} rounds=${stat.n} stalls=${stat.stalls} longest_ms=${stat.longest} last_stdout_bytes=${stat.lastBytes} parent_write_done_at_stall=${f ? f.parentWriteDone : 'n/a'} child_stdin_handle_active=${f ? f.stdinActive : 'n/a'} report=${f ? f.report : 'n/a'}`);
         if (deadlineHit) break outer;
       }
     }
