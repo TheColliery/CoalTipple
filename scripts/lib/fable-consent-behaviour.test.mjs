@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 delete process.env.CLAUDE_CONFIG_DIR; // it would redirect the made-up user file to the real one
 import { loadMergedConfig } from './config-load.mjs';
 import { sandboxEnv } from './test-env.mjs';
+import { startStallReporter } from './stall-watchdog.mjs';
 
 const ROOM = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CONFIGURE = path.join(ROOM, 'scripts', 'configure.mjs');
@@ -531,6 +532,9 @@ for (const hook of HOOKS) {
     const deep = '{"a": ' + '['.repeat(Math.floor((MAX - 100) / 2)) + ']'.repeat(Math.floor((MAX - 100) / 2)) + '}';
     const prompts = ['a '.repeat(100000), 'authentication security tokenizer crypto '.repeat(5000), String.fromCharCode(0x0e01).repeat(200000)];
     const configs = [['a 1 MiB disableRouting list', list('disableRouting')], ['a 1 MiB hotKeywords list', list('hotKeywords')], ['1 MiB of nesting', deep], ['a 1 MiB comment', '/*' + 'x'.repeat(MAX - 100) + '*/{}']];
+    // A stall reporter in a process of its own (spawnSync blocks this one): it reads, never stops, and says in the failure message which side waited. It changes nothing about when the cell fails.
+    const rep = startStallReporter({ hook, deadlineMs: configs.length * prompts.length * 120000 + 30000 });
+    t.after(() => rep.stop());
     for (const [cfgName, cfg] of configs) {
       const s = sandbox(t, null, null);
       fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), cfg);
@@ -538,8 +542,9 @@ for (const hook of HOOKS) {
         const which = `config "${cfgName}", prompt ${promptIndex}`;
         const env = sandboxEnv(s.home);
         for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
-        const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt }), cwd: s.proj, env: { ...env, CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
-        assert.equal(r.status, 0, `${which}: ${r.error ? r.error.code || r.error.message : ''} ${r.stderr}`);
+        const t0 = Date.now();
+        const r = spawnSync(process.execPath, [...rep.hookArgs, hook], { input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt }), cwd: s.proj, env: { ...env, CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+        assert.equal(r.status, 0, `${which}: ${r.error ? r.error.code || r.error.message : ''} ${r.stderr} [elapsed ${Date.now() - t0} ms, error ${r.error && r.error.code}, signal ${r.signal}, pid ${r.pid}] ${rep.describe()}`);
         assert.match(r.stdout, / fable: (ALWAYS|NEVER|ASK) \(for this prompt only: [^)]*\)$/, `${which}: the prompt line is printed`);
       }
     }
