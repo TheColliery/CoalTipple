@@ -153,6 +153,11 @@ jobs:
       # plugin/ — the exact drift verify exists to catch.
       - run: node scripts/verify.mjs
       - run: node scripts/test.mjs
+      # Diagnostic only, never a gate: it always exits 0. It reports where a stalled hook child waits on its stdin (the macOS point-5 stall). Basis: default 30 rounds x 2 copies x 2 arms ends in well under a minute when nothing stalls, its own --deadline-ms 180000 bounds a stalling run, so test step (about 450 s on macOS Node 22, 650 s deadline at most) + 180 s + setup stays under the job's 15 minutes.
+      - name: hook stdin witness
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: node --max-old-space-size=512 scripts/hook-stdin-witness.mjs
 
 
   # A single STABLE required-check context (the matrix names drift; this does not).
