@@ -86,6 +86,8 @@ const TESTS = [
   'scripts/lib/shipped-house-ids.test.mjs',
   'scripts/lib/evals-shape.test.mjs',
   'scripts/lib/keyword-doc-sync.test.mjs',
+  'scripts/hook-stdin-witness.test.mjs',
+  'scripts/lib/stall-watchdog.test.mjs',
 ];
 
 async function main() {

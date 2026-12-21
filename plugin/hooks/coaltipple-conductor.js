@@ -250,6 +250,7 @@ function decideFable(user, project, folder, ino, store) {
   if (p === false) return { answer: 'ask', why: 'this project file says ask' };
   if (u === false) return { answer: 'ask', why: 'your own file says ask' };
   if (u === true) return { answer: 'always', why: 'your own file says always' };
+  if (user && user.fableConsent !== undefined && u === undefined) return { answer: 'ask', why: 'your own file holds a value I cannot read' }; // a value you wrote that is not true, false or never never reads as the branch that asks less
   if (folderRecordHolds(store, folder, ino)) return { answer: 'always', why: 'your answer for this folder' };
   return { answer: 'ask', why: 'no answer of yours is on record' };
 }
@@ -352,7 +353,7 @@ function loadCfg() {
     }
     for (const key of SAFER_LOWER_ONLY) {
       if (project[key] === undefined) continue;
-      merged[key] = !(project[key] === false || (global && global[key] === false)); // either file may turn the switch off; a project value never turns it back on
+      merged[key] = !(project[key] === false || (global && global[key] !== undefined && global[key] !== true)); // either file may turn the switch off (your own value present and not true is off); a project value never turns it back on
     }
     if (project.disableRouting !== undefined) { // the user's switch-offs stay, a project adds its own, a project value that is not a list adds nothing; keep in sync with config-load.mjs's SAFER_UNION
       merged.disableRouting = [...new Set([global, project].flatMap((c) => (c && Array.isArray(c.disableRouting) ? c.disableRouting : [])))];
@@ -551,7 +552,7 @@ function readStdin() {
 // Both silence the SessionStart contract AND the per-prompt forcer — the off switch.
 function routingOff(cfg) {
   if (!cfg) return false;
-  if (cfg.enableRouting === false || cfg.routing === false) return true; // legacy key honored
+  if ((cfg.enableRouting !== undefined && cfg.enableRouting !== true) || (cfg.routing !== undefined && cfg.routing !== true)) return true; // legacy key honored; a value present and not true counts as off (a project's unreadable value never gets here: the merge below reads it as absent)
   if (typeof cfg.mode === 'string' && cfg.mode.toLowerCase() === 'off') return true; // mode:"off" short-circuit
   return false;
 }

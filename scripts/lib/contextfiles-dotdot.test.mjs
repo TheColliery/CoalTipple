@@ -108,6 +108,25 @@ test('contextFiles: an absolute entry that normalizes outside the project, onto 
   assert.deepEqual(cfg.contextFiles, []);
   assert.deepEqual(notices, entries.map((e) => line(e, 'it points outside the project')));
 });
+// T-58t4-2: an absolute entry spelled through a link, a \\?\ prefix or an 8.3 name of a folder inside the project is told its project-relative spelling, never "outside".
+test('contextFiles: an absolute entry reaching the project through a link is told its project-relative spelling, not "outside"', (t) => {
+  const s = sandbox(t, null, null);
+  const lnk = path.join(s.base, 'lnk');
+  try { fs.symlinkSync(s.proj, lnk, 'junction'); } catch (e) { t.skip('no link can be made here: ' + e.code); return; }
+  const entries = [lnk + path.sep + 'docs' + path.sep + '..' + path.sep + 'a.md', lnk + '/sub/../docs/a.md', lnk + '/docs/../not-yet.md']; // the last names a file that does not exist yet
+  fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: entries }));
+  const { cfg, notices } = load(s);
+  assert.deepEqual(cfg.contextFiles, []);
+  assert.deepEqual(notices, [line(entries[0], 'write it as "a.md"'), line(entries[1], 'write it as "docs/a.md"'), line(entries[2], 'write it as "not-yet.md"')]);
+});
+test('contextFiles: a \\?\ spelling of a folder inside the project is told its project-relative spelling (Windows only)', (t) => {
+  if (process.platform !== 'win32') { t.skip('the \\?\ form exists on Windows only; CI covers it on the windows leg'); return; }
+  const s = sandbox(t, null, null);
+  const e = '\\\\?\\' + s.proj + '\\docs\\..\\a.md';
+  fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), JSON.stringify({ contextFiles: [e] }));
+  assert.deepEqual(load(s).notices, [line(e, 'write it as "a.md"')]);
+});
+
 test('contextFiles: a drive form (another drive, a drive-relative path) gets the outside wording on every platform', (t) => {
   const s = sandbox(t, null, null);
   const entries = ['Q:\\zz\\docs\\..\\a.md', 'Q:a/../b.md']; // a drive that is not the project's; a drive-relative path has no project-relative reading

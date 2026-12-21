@@ -34,6 +34,7 @@ function decideFable(user, project, folder, ino, store) {
   if (p === false) return { answer: 'ask', why: 'this project file says ask' };
   if (u === false) return { answer: 'ask', why: 'your own file says ask' };
   if (u === true) return { answer: 'always', why: 'your own file says always' };
+  if (user && user.fableConsent !== undefined && u === undefined) return { answer: 'ask', why: 'your own file holds a value I cannot read' }; // a value you wrote that is not true, false or never never reads as the branch that asks less
   if (folderRecordHolds(store, folder, ino)) return { answer: 'always', why: 'your answer for this folder' };
   return { answer: 'ask', why: 'no answer of yours is on record' };
 }

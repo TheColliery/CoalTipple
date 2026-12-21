@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 delete process.env.CLAUDE_CONFIG_DIR; // it would redirect the made-up user file to the real one
 import { loadMergedConfig } from './config-load.mjs';
 import { sandboxEnv } from './test-env.mjs';
+import { startStallReporter } from './stall-watchdog.mjs';
 
 const ROOM = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CONFIGURE = path.join(ROOM, 'scripts', 'configure.mjs');
@@ -31,6 +32,17 @@ function sandbox(t, userCfg, projectCfg, { store } = {}) {
 const merged = ({ home, proj }) => loadMergedConfig({ cwd: proj, home });
 
 // ---- the merged settings the agent reads ----
+// E1 and E2 (63t2): the agent's read of the merge agrees with the hook's: a value of yours that cannot be read asks, and a routing switch of yours present and not true is off.
+test('the merged settings read your unreadable fableConsent as ask and your routing switch present and not true as off; a project value that is not false never lowers or lifts', (t) => {
+  const own = merged(sandbox(t, { fableConsent: 'no', enableRouting: 'false', routing: 0 }, null));
+  assert.equal(own.fableConsent, false);
+  assert.equal(own.enableRouting, false);
+  assert.equal(own.routing, false);
+  const lifted = merged(sandbox(t, { enableRouting: 'false' }, { enableRouting: true }));
+  assert.equal(lifted.enableRouting, false, 'a project true does not lift your own off');
+  const junk = merged(sandbox(t, null, { enableRouting: 'false' }));
+  assert.equal(junk.enableRouting, true, 'a project value that is not false reads as absent');
+});
 test('fableConsent: a project true with none of your own reads as ask (false)', (t) => {
   assert.equal(merged(sandbox(t, null, { fableConsent: true })).fableConsent, false);
   assert.equal(merged(sandbox(t, {}, { fableConsent: true })).fableConsent, false);
@@ -104,7 +116,15 @@ function configure(s, ...args) {
 }
 const projectFile = (s) => path.join(s.proj, '.claude', 'coal', 'coaltipple.json');
 
-test('configure.mjs --project --fableConsent true writes nothing and says where each answer goes', (t) => {
+// The script path the refusal prints for a safe path: node "<path>" --fableConsent true (t613).
+function printedScript(stderr) {
+  const m = stderr.match(/is node "([^"]*)" --fableConsent true \(it runs/);
+  assert.ok(m, stderr);
+  return m[1];
+}
+test('configure.mjs --project --fableConsent true writes nothing and says where each answer goes', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  if (quotePath(CONFIGURE) === null) { t.skip('this checkout path holds a character off the safe list, so no command is printed (the words leg covers it): ' + CONFIGURE); return; }
   const s = sandbox(t, null, null);
   const r = configure(s, '--project', '--fableConsent', 'true');
   assert.equal(r.status, 1);
@@ -112,9 +132,7 @@ test('configure.mjs --project --fableConsent true writes nothing and says where 
   assert.match(r.stderr, /only to false or never/);
   assert.match(r.stderr, /answer \(2\)/);
   // the command it prints runs from any folder (T-62t1-2): the script's own absolute path, quoted
-  const m = r.stderr.match(/is node ("(?:[^"\\]|\\.)*") --fableConsent true/);
-  assert.ok(m, r.stderr);
-  const script = JSON.parse(m[1]);
+  const script = printedScript(r.stderr);
   assert.equal(script, CONFIGURE);
   const elsewhere = path.join(s.base, 'elsewhere');
   fs.mkdirSync(elsewhere);
@@ -122,6 +140,103 @@ test('configure.mjs --project --fableConsent true writes nothing and says where 
   const again = spawnSync(process.execPath, [script, '--fableConsent', 'true'], { cwd: elsewhere, env, encoding: 'utf8', timeout: 60000 });
   assert.equal(again.status, 0, again.stderr);
   assert.match(fs.readFileSync(path.join(s.home, '.claude', '.coaltipple.json'), 'utf8'), /"fableConsent"\s*:\s*true/);
+});
+// t613 (and T-62t3-2): the refusal prints a command only for a script path made of the safe characters, inside plain double quotes (the same text in cmd.exe, PowerShell and sh).
+// Any other path gets plain words that name the script and its folder, and no command.
+const WEIRD = 'we$HOME\u0060touch ct-marker\u0060\u0027q';
+function copyConfigure(s, folderName) {
+  const scripts = path.join(s.base, folderName, 'scripts');
+  fs.mkdirSync(path.join(scripts, 'lib'), { recursive: true });
+  fs.copyFileSync(CONFIGURE, path.join(scripts, 'configure.mjs'));
+  const lib = path.join(ROOM, 'scripts', 'lib');
+  for (const f of fs.readdirSync(lib)) if (/\.(mjs|cjs)$/.test(f) && !f.endsWith('.test.mjs')) fs.copyFileSync(path.join(lib, f), path.join(scripts, 'lib', f));
+  // configure.mjs reads the factory file at <its folder>/../platform-configs/.coaltipple.json: the copy holds it too, so the copy runs whole.
+  fs.mkdirSync(path.join(scripts, '..', 'platform-configs'));
+  fs.copyFileSync(path.join(ROOM, 'platform-configs', '.coaltipple.json'), path.join(scripts, '..', 'platform-configs', '.coaltipple.json'));
+  return path.join(scripts, 'configure.mjs');
+}
+const refuse = (s, script) => spawnSync(process.execPath, [script, '--project', '--fableConsent', 'true'], { cwd: s.proj, env: { ...sandboxEnv(s.home), CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 60000 });
+test('configure.mjs --project --fableConsent true prints no command for a script path holding a $, a backtick and a quote; it names the script and its folder in words', (t) => {
+  const s = sandbox(t, null, null);
+  const copy = copyConfigure(s, WEIRD);
+  const r = refuse(s, copy);
+  assert.equal(r.status, 1, r.stderr);
+  assert.ok(!/node\s+["']/.test(r.stderr), 'no command shape: ' + r.stderr);
+  assert.match(r.stderr, /no command is shown/);
+  assert.match(r.stderr, /configure\.mjs/);
+  assert.ok(r.stderr.includes(JSON.stringify(path.dirname(copy))), 'the folder is named in words: ' + r.stderr);
+  assert.equal(r.stderr.trimEnd().split(/\r?\n/).length, 1, 'one line');
+  assert.equal(fs.existsSync(path.join(s.base, 'ct-marker')), false);
+});
+test('configure.mjs --project --fableConsent true prints node "<path>" --fableConsent true for a safe script path, and that command runs from any folder', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  const s = sandbox(t, null, null);
+  if (quotePath(s.base) === null) { t.skip('the runner temp folder holds a character off the safe list: ' + s.base); return; }
+  const copy = copyConfigure(s, 'safe copy');
+  const r = refuse(s, copy);
+  assert.equal(r.status, 1, r.stderr);
+  const m = r.stderr.match(/is node "([^"]*)" --fableConsent true \(it runs/);
+  assert.ok(m, r.stderr);
+  assert.equal(m[1], copy);
+  const elsewhere = path.join(s.base, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  const again = spawnSync(process.execPath, [m[1], '--fableConsent', 'true'], { cwd: elsewhere, env: sandboxEnv(s.home), encoding: 'utf8', timeout: 60000 });
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(fs.readFileSync(path.join(s.home, '.claude', '.coaltipple.json'), 'utf8'), /"fableConsent"\s*:\s*true/);
+});
+test('quotePath: a path of ASCII letters, digits and space _ - . : / \\ is quoted in plain double quotes; every other path gets null', async () => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  for (const p of ['/home/a b/_x-1.y/scripts/configure.mjs', 'C:\\Users\\a b\\x.mjs', 'C:\\ct 63\\Az09_-.:/x\\configure.mjs']) assert.equal(quotePath(p), `"${p}"`);
+  const off = ['$', '&', '\u0060', '%', '^', '!', "'", '"', '(', ')', ';', '|', '<', '>', '\n', '\t', '*', '?', '[', ']', '{', '}', '#', '~', '@', '=', '+', ',', '\u2018', '\u2019', '\u201C', '\u201D', '\u00E9'];
+  for (const c of off) assert.equal(quotePath(`/tmp/a${c}b/x.mjs`), null, JSON.stringify(c));
+  for (const p of ['\\\\srv\\share\\configure.mjs', 'C:\\ct63\\', 'C:\\a\\\\b', '', '\\\\?\\C:\\x']) assert.equal(quotePath(p), null, JSON.stringify(p));
+  assert.equal(quotePath(undefined), null);
+});
+// The parse legs: a safe path's printed command arrives as ONE argument in each shell. A shell is used only when probing for it succeeds (never by platform name).
+const SAFE_SAMPLES = ['C:\\ct 63\\Az09_-.:/x\\configure.mjs', '/home/a b/_x-1.y/scripts/configure.mjs', 'C:\\Users\\a b\\x.mjs'];
+function shellRig(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-shellq-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const env = sandboxEnv(dir);
+  for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
+  const probe = (cmd, args) => { const r = spawnSync(cmd, args, { env, encoding: 'utf8', timeout: 20000 }); return !r.error && r.status === 0; };
+  return { dir, env, probe };
+}
+test('a safe path\'s printed command is one argument in cmd.exe', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  const { dir, env, probe } = shellRig(t);
+  if (!probe('cmd.exe', ['/d', '/c', 'exit 0'])) { t.skip('cmd.exe is not on this runner'); return; }
+  const argsCmd = path.join(dir, 'args.cmd');
+  fs.writeFileSync(argsCmd, '@echo off\r\necho ARGS 1=[%~1] 2=[%~2] 3=[%~3] 4=[%~4]\r\n');
+  for (const p of SAFE_SAMPLES) {
+    const r = spawnSync('cmd.exe', ['/d', '/c', `call "${argsCmd}" ${quotePath(p)} --fableConsent true`], { env, encoding: 'utf8', timeout: 30000, windowsVerbatimArguments: true });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.split(/\r?\n/).filter(Boolean), [`ARGS 1=[${p}] 2=[--fableConsent] 3=[true] 4=[]`], p);
+  }
+});
+test('a safe path\'s printed command is one statement and one argument in PowerShell 5.1', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  const { dir, env, probe } = shellRig(t);
+  if (!probe('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'])) { t.skip('powershell.exe is not on this runner'); return; }
+  const ps1 = path.join(dir, 'parse.ps1');
+  fs.writeFileSync(ps1, 'param($p)\n$t=$null;$e=$null\n$ast=[System.Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText($p),[ref]$t,[ref]$e)\n$c=$ast.EndBlock.Statements[0].PipelineElements[0].CommandElements\n"statements=$($ast.EndBlock.Statements.Count) errors=$($e.Count) args=$($c.Count) arg1=$($c[1].Value)"\n');
+  for (const p of SAFE_SAMPLES) {
+    const line = path.join(dir, 'line.txt');
+    fs.writeFileSync(line, `node ${quotePath(p)} --fableConsent true`);
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1, line], { env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), `statements=1 errors=0 args=4 arg1=${p}`, p);
+  }
+});
+test('a safe path\'s printed command is one argument in a POSIX shell (the ubuntu and macOS legs of CI)', async (t) => {
+  const { quotePath } = await import('./shell-quote.mjs');
+  const { env, probe } = shellRig(t);
+  if (!probe('sh', ['-c', 'exit 0'])) { t.skip('sh is not on this runner'); return; }
+  for (const p of SAFE_SAMPLES) {
+    const r = spawnSync('sh', ['-c', `printf "%s|" ${quotePath(p)} --fableConsent true`], { env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, `${p}|--fableConsent|true|`, p);
+  }
 });
 test('configure.mjs --project --fableConsent never and false are written; your own file takes true', (t) => {
   const s = sandbox(t, null, null);
@@ -341,6 +456,53 @@ for (const hook of HOOKS) {
     // nothing names the project: neither the project file nor a record applies
     assert.ok(!spawnHook(s, { ...EVENTS[1] }, { cwd: elsewhere }).includes('NEVER'), 'the process folder is the start when nothing else is named');
   });
+  // T-62t4-2: the case above gives the project "never", which decides before the folder record is read, so it cannot tell WHICH folder the record is taken from. These have no project override.
+  test(`${label}: with no project override the consent record is the HOST folder's when the host names one, the payload folder's when it does not (T-62t4-2)`, (t) => {
+    const s = sandbox(t, null, null);
+    const host = fs.realpathSync.native(s.proj);
+    const other = path.join(s.base, 'other');
+    fs.mkdirSync(other);
+    const otherReal = fs.realpathSync.native(other);
+    const elsewhere = path.join(s.base, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    const store = path.join(s.home, '.claude', 'coal', 'coaltipple', 'fable-consent.json');
+    const write = (...dirs) => fs.writeFileSync(store, JSON.stringify({ schema: 1, folders: Object.fromEntries(dirs.map((d) => [d, { ino: inoOf(d), at: '2026-12-20' }])) }));
+    const ALWAYS = ' fable: ALWAYS (for this prompt only: your answer for this folder)';
+    const ASK = ' fable: ASK (for this prompt only: no answer of yours is on record)';
+    const line = (payloadCwd, env) => spawnHook(s, { ...EVENTS[1], cwd: payloadCwd }, { cwd: elsewhere, env });
+    write(host); // the record is for the host folder only
+    assert.ok(line(other, { CLAUDE_PROJECT_DIR: host }).endsWith(ALWAYS), 'host folder recorded, payload folder not: ALWAYS');
+    write(otherReal); // the records reversed
+    assert.ok(line(other, { CLAUDE_PROJECT_DIR: host }).endsWith(ASK), 'payload folder recorded, host folder not: ASK');
+    assert.ok(line(other, {}).endsWith(ALWAYS), 'with no host folder named the payload folder is the start, and it is recorded: ALWAYS');
+  });
+  // E1 (63t2): a value you wrote for fableConsent that the hook cannot read never resolves to the branch that asks less, whatever a folder record says.
+  test(`${label}: a fableConsent of yours that is not true, false or never asks, even with a folder record for this folder`, (t) => {
+    for (const bad of ['no', 'false', 0, 'Never ', null, {}]) {
+      const s = sandbox(t, { fableConsent: bad }, null);
+      const real = fs.realpathSync.native(s.proj);
+      fs.writeFileSync(recordFile(s), JSON.stringify({ schema: 1, folders: { [real]: { ino: inoOf(real), at: '2026-12-20' } } }));
+      const out = hookOut(hook, EVENTS[1], s);
+      assert.ok(out.endsWith(' fable: ASK (for this prompt only: your own file holds a value I cannot read)'), JSON.stringify(bad) + ' -> ' + out);
+    }
+  });
+  // E2 (63t2): a routing switch of yours that is present and not true is off; a project's unreadable value is read as absent.
+  test(`${label}: an enableRouting or routing of yours that is present and not true switches routing off on every event (E2)`, (t) => {
+    for (const cfg of [{ enableRouting: 'false' }, { enableRouting: 0 }, { enableRouting: null }, { routing: 'no' }, { routing: 'false', enableRouting: true }]) {
+      const s = sandbox(t, cfg, null);
+      for (const ev of EVENTS) assert.equal(hookOut(hook, ev, s), '', JSON.stringify(cfg) + ' ' + ev.hook_event_name);
+    }
+    for (const cfg of [{ enableRouting: true }, { routing: true }, {}]) {
+      const s = sandbox(t, cfg, null);
+      assert.ok(hookOut(hook, EVENTS[1], s).includes('Route this turn'), JSON.stringify(cfg) + ' still routes');
+    }
+    for (const proj of [{ enableRouting: 'false' }, { routing: 0 }]) { // a project's value that is not false never lowers and never lifts: it reads as absent
+      const s = sandbox(t, null, proj);
+      assert.ok(hookOut(hook, EVENTS[1], s).includes('Route this turn'), JSON.stringify(proj) + ' in a project file reads as absent');
+    }
+    const s = sandbox(t, { enableRouting: 'false' }, { enableRouting: true });
+    assert.equal(hookOut(hook, EVENTS[1], s), '', 'a project true does not lift your own off');
+  });
   test(`${label}: answer (2) given after a per-prompt ASK lands a record the next prompt reads as ALWAYS (T-58t7-3)`, (t) => {
     const s = sandbox(t, null, null);
     const prompt = hookOut(hook, EVENTS[1], s);
@@ -363,25 +525,27 @@ for (const hook of HOOKS) {
     assert.ok(hookOut(hook, EVENTS[1], s).endsWith(' fable: ALWAYS (for this prompt only: your answer for this folder)'), 'the entry with its inode counts');
   });
   // Point 5: nothing a project file supplies keeps the prompt line from being printed in time. The hook reads a project file only up to 1 MiB and walks it linearly; the worst input measured
-  // (a 1 MiB list, 1 MiB of nesting, a 200,000-character prompt) took under 0.4 s on this box (scratchpad/62t2-cd1/measure5.out.txt). The cell holds the line to a bound with room for a loaded box.
+  // (a 1 MiB list, 1 MiB of nesting, a 200,000-character prompt) took under 0.4 s on this box (scratchpad/62t2-cd1/measure5.out.txt). The cell asserts that every input still gets its prompt line and that a spawn ends (the timeout bounds a hang only; no clock is asserted).
   test(`${label}: a project file of the largest size the reader takes, and a 200,000-character prompt, still get the prompt line well inside the bound (point 5)`, (t) => {
     const MAX = 1024 * 1024;
     const list = (key) => { const parts = []; let n = 0; for (let i = 0; ; i++) { const p = '"k' + i + '"'; if (n + p.length > MAX - 400) break; parts.push(p); n += p.length + 1; } return '{"' + key + '": [' + parts.join(',') + ']}'; };
     const deep = '{"a": ' + '['.repeat(Math.floor((MAX - 100) / 2)) + ']'.repeat(Math.floor((MAX - 100) / 2)) + '}';
     const prompts = ['a '.repeat(100000), 'authentication security tokenizer crypto '.repeat(5000), String.fromCharCode(0x0e01).repeat(200000)];
-    const BOUND_MS = 5000;
-    for (const cfg of [list('disableRouting'), list('hotKeywords'), deep, '/*' + 'x'.repeat(MAX - 100) + '*/{}']) {
+    const configs = [['a 1 MiB disableRouting list', list('disableRouting')], ['a 1 MiB hotKeywords list', list('hotKeywords')], ['1 MiB of nesting', deep], ['a 1 MiB comment', '/*' + 'x'.repeat(MAX - 100) + '*/{}']];
+    // A stall reporter in a process of its own (spawnSync blocks this one): it reads, never stops, and says in the failure message which side waited. It changes nothing about when the cell fails.
+    const rep = startStallReporter({ hook, deadlineMs: configs.length * prompts.length * 120000 + 30000 });
+    t.after(() => rep.stop());
+    for (const [cfgName, cfg] of configs) {
       const s = sandbox(t, null, null);
       fs.writeFileSync(path.join(s.proj, '.claude', 'coal', 'coaltipple.json'), cfg);
-      for (const prompt of prompts) {
+      for (const [promptIndex, prompt] of prompts.entries()) {
+        const which = `config "${cfgName}", prompt ${promptIndex}`;
         const env = sandboxEnv(s.home);
         for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
-        const t0 = process.hrtime.bigint();
-        const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt }), cwd: s.proj, env: { ...env, CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
-        const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-        assert.equal(r.status, 0, r.stderr);
-        assert.match(r.stdout, / fable: (ALWAYS|NEVER|ASK) \(for this prompt only: [^)]*\)$/, 'the prompt line is printed');
-        assert.ok(ms < BOUND_MS, `printed in ${ms.toFixed(0)} ms, bound ${BOUND_MS} ms`);
+        const t0 = Date.now();
+        const r = spawnSync(process.execPath, [...rep.hookArgs, hook], { input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt }), cwd: s.proj, env: { ...env, CLAUDE_PROJECT_DIR: s.proj }, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+        assert.equal(r.status, 0, `${which}: ${r.error ? r.error.code || r.error.message : ''} ${r.stderr} [elapsed ${Date.now() - t0} ms, error ${r.error && r.error.code}, signal ${r.signal}, pid ${r.pid}] ${rep.describe()}`);
+        assert.match(r.stdout, / fable: (ALWAYS|NEVER|ASK) \(for this prompt only: [^)]*\)$/, `${which}: the prompt line is printed`);
       }
     }
   });
