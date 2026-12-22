@@ -16,8 +16,8 @@
 // global under ~/.claude, project under <project>/.claude, nothing loose at the root.
 //
 // Pure + node built-ins only (fs, path, os). Every read is wrapped so a missing or
-// corrupt file NEVER throws — it contributes nothing and the merge proceeds with
-// whatever else loaded. Both files are JSONC (// and /* */ comments + a leading BOM
+// corrupt file NEVER throws — it contributes no keys and the merge proceeds with
+// whatever else loaded (your own file that is there and cannot be read also reads as mode off). Both files are JSONC (// and /* */ comments + a leading BOM
 // are tolerated, matching the conductor's and configure's existing parser).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,22 +30,30 @@ import { refuseIfReadOnly } from './readonly-refusal.mjs'; // T-29mj-2: a target
 import { findMarkedRoot } from './project-root.cjs';
 import { renameWithRetry } from './rename-retry.mjs'; // the one bounded rename retry (also used by classify.mjs writeRankingAtomic)
 
-// Read one JSONC file into an object. Returns {} for any failure mode
+// Read one JSONC file into an object. Its cfg is {} for any failure mode
 // (missing file, unreadable, over the byte bound, malformed JSON, non-object top-level) — never throws.
 // An over-size file is never read whole: readConfigBounded refuses it before any content is read (config-bound.mjs).
 // parseJsonc drops __proto__/constructor/prototype at parse (proto-pollution guard,
 // SKILL-REPO-PATTERN.md Layer 3 — flock-canonical; this file was the one room missing it).
 // 29nn (T): a PROJECT file is read with its project root, so a link swapped in after the containment check is refused at the open (ECHANGED/ELINK) and
-// reads as absent here; the global file passes no root (config-bound.mjs).
-function readJsonc(file, root) {
-  try {
-    let content = readConfigBounded(file, root);
-    if (content.charCodeAt(0) === 0xfeff) content = content.slice(1); // BOM-safe
-    const parsed = parseJsonc(content);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
+// is refused here; the global file passes no root (config-bound.mjs).
+// Returns { cfg, unread }: unread names why a file that is there cannot be read, and is null for a file that was read and for an absent one (ENOENT, ENOTDIR,
+// and a pipe, device or socket, which is never opened to wait on). The same reading as the conductor's readCfgFile.
+const UNREAD_WHY = { ECONFIGSIZE: 'too large', EISDIR: 'a directory', ELINK: 'a link', ECHANGED: 'changed while it was read' };
+function readState(file, root) {
+  let content;
+  try { content = readConfigBounded(file, root); } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') { // absent, unless the name is a link: then a file is named and cannot be reached
+      let link = false;
+      try { link = fs.lstatSync(file).isSymbolicLink(); } catch { /* no entry at all */ }
+      return { cfg: {}, unread: link ? 'a link whose target is missing' : null };
+    }
+    return { cfg: {}, unread: e.code === 'ENOTREG' ? null : UNREAD_WHY[e.code] ?? 'unreadable' };
   }
+  if (content.charCodeAt(0) === 0xfeff) content = content.slice(1); // BOM-safe
+  let parsed;
+  try { parsed = parseJsonc(content); } catch { return { cfg: {}, unread: 'malformed JSON' }; }
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { cfg: parsed, unread: null } : { cfg: {}, unread: 'not a JSON object' };
 }
 
 // The canonical paths, exported so other readers (configure/install/conductor) agree.
@@ -325,7 +333,7 @@ function clampKeywords(global, project) {
 
 // CB-R1 class (R14; CoalBoard 0a4163b is the exemplar, the shipped conductor carries the same
 // fix): an UNKNOWN value -- not in the key's enum, or not even a string -- reads as ABSENT inside
-// the clamp (a project's falls to the effective global, a global's to the schema default), and
+// the clamp (a project's falls to the effective global; your own updateMode to ask, your own mode to off, ownMode below), and
 // the merged value is the CANONICAL enum literal, never the config string. The old `continue`
 // left the raw junk as the shallow-merge result and trusted "the schema clamps it downstream",
 // but the schema validates WRITES (configure.mjs); a READ of the merged object (configure --list,
@@ -336,10 +344,26 @@ function enumLiteral(order, v) {
   const i = order.indexOf(v.toLowerCase());
   return i === -1 ? null : order[i];
 }
+// Your own `mode`, read before any merge: absent is the default, one of the four (blanks and case ignored) is that value, anything else you wrote reads as off.
+// The trim lives here only: inside enumLiteral it would also turn an updateMode of " auto " into standing consent.
+function ownMode(v) {
+  if (v === undefined) return { mode: null, unreadable: false };
+  const m = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return SAFER_ENUM.mode.includes(m) ? { mode: m, unreadable: false } : { mode: 'off', unreadable: true };
+}
 function applySaferValueWins(merged, global, project, root, notices) {
+  // Your own mode and updateMode are read before any project value, with or without a project file.
+  const mine = ownMode(global.mode);
+  if (global.mode !== undefined) merged.mode = mine.mode;
+  if (mine.unreadable) notices?.push('"mode" in your own config file holds a value that is not auto, delegation, escalation or off, so it reads as off.');
+  if (global.updateMode !== undefined) {
+    const u = enumLiteral(SAFER_ENUM.updateMode, global.updateMode);
+    merged.updateMode = u ?? 'ask';
+    if (u === null) notices?.push('"updateMode" in your own config file holds a value that is not ask, auto, remind or off, so it reads as ask.');
+  }
   for (const [key, order] of Object.entries(SAFER_ENUM)) {
     if (project[key] === undefined) continue;
-    const g = enumLiteral(order, global[key]);
+    const g = key === 'mode' ? mine.mode : enumLiteral(order, global[key]);
     const effectiveGlobal = g !== null ? g : SCHEMA_DEFAULT_ENUM[key];
     const p = enumLiteral(order, project[key]);
     merged[key] = p !== null && order.indexOf(p) <= order.indexOf(effectiveGlobal) ? p : effectiveGlobal; // project may not move PAST the effective global toward the weaker end
@@ -436,12 +460,31 @@ function clampContextFiles(global, project, root, notices) {
 // `keywords` (the other obj key) merges group by group (clampKeywords above): the
 // built-in FACTORY groups (crypto/auth/…) stay the security FLOOR, applied downstream by
 // mergeKeywordGroups, and the groups the user wrote in their own file stay too.
-export function loadMergedConfig({ cwd = sessionStart(), home = os.homedir(), notices } = {}) {
-  const global = readJsonc(globalConfigPath(home));
-  const projectFile = resolveProjectConfig(cwd).path;
-  const project = projectFile ? readJsonc(projectFile, findGitRoot(cwd)) : {};
+//
+// A file that is there and cannot be read: your own one reads as mode off; either one leaves no consent true. `unread`, when the caller passes an object, is
+// filled with { own, project, projectRead }: each reason or null, and whether the project file the walk chose was read.
+export function loadMergedConfig({ cwd = sessionStart(), home = os.homedir(), notices, unread } = {}) {
+  const ownPath = globalConfigPath(home);
+  const own = readState(ownPath);
+  const global = own.cfg;
+  const root = findGitRoot(cwd);
+  const { path: projectFile, refused: above } = resolveProjectConfig(cwd); // refused: only the candidates before the one that is read
+  const theirs = projectFile ? readState(projectFile, root) : { cfg: {}, unread: null };
+  const project = theirs.cfg;
+  // a candidate before it that exists and that the containment check refuses is a project file that cannot be read too
+  const exists = (c) => { try { fs.lstatSync(c); return true; } catch { return false; } };
+  const refused = above.find(exists);
+  const projectUnread = theirs.unread ?? (refused ? 'a link or a path outside the project' : null);
+  if (own.unread) notices?.push(`your own config file ${JSON.stringify(ownPath)} is there but cannot be read (${own.unread}), so it counts as off.`);
+  // Run from the home folder one file can be both: it is named once, as your own. The folder is resolved, so two spellings of it match.
+  const key = (p) => { try { return path.join(fs.realpathSync.native(path.dirname(p)), path.basename(p)); } catch { return path.resolve(p); } };
+  if (projectUnread && key(theirs.unread ? projectFile : refused) !== key(ownPath)) notices?.push(`the project config file ${JSON.stringify(theirs.unread ? projectFile : refused)} is there but cannot be read (${projectUnread}), so its keys count as absent and fable is at most asked.`);
+  if (unread) Object.assign(unread, { own: own.unread, project: projectUnread, projectRead: projectFile !== null && theirs.unread === null });
   const merged = { ...global, ...project };
   if (isPlainObj(global.modelTiers)) merged.modelTiers = global.modelTiers; // model pins count only from your own file
   else delete merged.modelTiers;
-  return applySaferValueWins(merged, global, project, findGitRoot(cwd), notices);
+  const out = applySaferValueWins(merged, global, project, root, notices);
+  if (own.unread) out.mode = 'off';
+  if (projectUnread && out.fableConsent === true) out.fableConsent = false;
+  return out;
 }

@@ -637,13 +637,9 @@ test('UMB-174(b) UNREADABLE takes precedence over LEGACY: a broken LEGACY-shape 
   assert.equal(lines(r.stdout, 'LEGACY').length, 0, 'a file that failed to parse was never actually "read" -- the LEGACY line must not also claim it was');
 });
 
-// BOUNCE 2 (B2-1) shipped the project-relative canonical = ${CANON} for the global line too and
-// returned the tension (a global config has no project location to move to) to main as an open
-// flock question. CWK-135 (a), R14: main ruled it -- the line names the path of the TIER that
-// failed. The PROJECT tier keeps the verbatim flock string; the GLOBAL tier names the global
-// file's OWN path (CLAUDE_CONFIG_DIR-aware), because a global config has no project location
-// to move to and a user-facing failure states what to do next.
-test('CWK-135(a) the GLOBAL config is reported too, independently of the project side, and its line names the GLOBAL file\'s own path (not the project-relative canonical)', (t) => {
+// An own config that cannot be read switches routing off: the session start prints ONE line, naming that file's own path (CLAUDE_CONFIG_DIR-aware), and nothing else.
+const offLine = (p, why) => `[CoalTipple] Routing is OFF: your own config file ${JSON.stringify(p)} is there but cannot be read (${why}), so it counts as off. Do the work yourself: no route, no grade, no spawn. Tell the user once, in their language: save it as JSON in UTF-8, or delete it for the defaults.`;
+test('CWK-135(a) an own config that cannot be read is named by its own path, in the one off line', (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-umb174-globalbad-'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-umb174-proj-'));
   t.after(() => { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -653,13 +649,10 @@ test('CWK-135(a) the GLOBAL config is reported too, independently of the project
   fs.writeFileSync(globalPath, '[1,2,3]', 'utf8'); // not a JSON object
   const r = run({ hook_event_name: 'SessionStart' }, dir, home);
   assert.equal(r.status, 0); assert.equal(r.stderr, '');
-  const notice = lines(r.stdout, 'UNREADABLE');
-  assert.equal(notice.length, 1, `expected one UNREADABLE line for the global config, got: ${JSON.stringify(notice)}`);
-  assert.equal(notice[0], `[CoalTipple] UNREADABLE: ${globalPath} exists but is not a readable config (not a JSON object); it was skipped — canonical = ${globalPath}`);
-  assert.ok(!notice[0].includes(CANON), 'the global tier must not point the user at the PROJECT-relative path');
+  assert.equal(r.stdout, offLine(globalPath, 'not a JSON object'));
 });
 
-test('CWK-135(a) with CLAUDE_CONFIG_DIR set, the global line names THAT dir\'s file (the path the hook really read), and the project line is unchanged', (t) => {
+test('CWK-135(a) with CLAUDE_CONFIG_DIR set, the off line names THAT dir\'s file (the path the hook really read)', (t) => {
   const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-cwk135-cfgdir-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-cwk135-home-'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-cwk135-proj-'));
@@ -667,32 +660,26 @@ test('CWK-135(a) with CLAUDE_CONFIG_DIR set, the global line names THAT dir\'s f
   fs.mkdirSync(path.join(dir, '.git'));
   const globalPath = path.join(cfgDir, '.coaltipple.json');
   fs.writeFileSync(globalPath, '{ bad', 'utf8');
-  const canonAbs = path.join(dir, ...CANON.split('/'));
-  fs.mkdirSync(path.dirname(canonAbs), { recursive: true });
-  fs.writeFileSync(canonAbs, '[1,2,3]', 'utf8');
   const env = sandboxEnv(home, { CLAUDE_CONFIG_DIR: cfgDir });
   const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart' }), cwd: dir, env, encoding: 'utf8', timeout: 20000 });
   assert.equal(r.status, 0); assert.equal(r.stderr, '');
-  const notice = lines(r.stdout, 'UNREADABLE');
-  assert.equal(notice.length, 2, `expected two UNREADABLE lines, got: ${JSON.stringify(notice)}`);
-  assert.ok(notice.includes(`[CoalTipple] UNREADABLE: ${globalPath} exists but is not a readable config (malformed JSON); it was skipped — canonical = ${globalPath}`), `global line: ${JSON.stringify(notice)}`);
-  assert.ok(notice.includes(`[CoalTipple] UNREADABLE: ${CANON} exists but is not a readable config (not a JSON object); it was skipped — canonical = ${CANON}`), `project line keeps the verbatim flock string: ${JSON.stringify(notice)}`);
+  assert.equal(r.stdout, offLine(globalPath, 'malformed JSON'));
 });
 
-test('UMB-174(b) global and project UNREADABLE co-exist: both files broken at once are BOTH named, neither masks the other', (t) => {
+test('UMB-174(b) both files broken at once: your own one switches routing off and is the one line', (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-umb174-both-'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-umb174-both-proj-'));
   t.after(() => { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(dir, { recursive: true, force: true }); });
   fs.mkdirSync(path.join(dir, '.git'));
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
-  fs.writeFileSync(path.join(home, '.claude', '.coaltipple.json'), '{ bad', 'utf8');
+  const globalPath = path.join(home, '.claude', '.coaltipple.json');
+  fs.writeFileSync(globalPath, '{ bad', 'utf8');
   const canonAbs = path.join(dir, ...CANON.split('/'));
   fs.mkdirSync(path.dirname(canonAbs), { recursive: true });
   fs.writeFileSync(canonAbs, '[1,2,3]', 'utf8');
   const r = run({ hook_event_name: 'SessionStart' }, dir, home);
   assert.equal(r.status, 0); assert.equal(r.stderr, '');
-  const notice = lines(r.stdout, 'UNREADABLE');
-  assert.equal(notice.length, 2, `expected two UNREADABLE lines, got: ${JSON.stringify(notice)}`);
+  assert.equal(r.stdout, offLine(globalPath, 'malformed JSON'));
 });
 
 // ---------------------------------------------------------------------------

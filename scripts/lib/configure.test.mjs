@@ -100,10 +100,10 @@ test('--list names a config over the byte bound as skipped, never as the source 
     fs.writeFileSync(target, body + ' '.repeat(1024 * 1024 + 1 - body.length));
     const r = run(p, '--list');
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(r.stdout.includes(`Skipped ${target}: larger than 1048576 bytes, read as absent.`), r.stdout);
+    assert.ok(r.stdout.includes(`Skipped ${target}: larger than 1048576 bytes, so your own file counts as off.`), r.stdout);
     assert.ok(!r.stdout.includes('from global'), 'the skipped file is not named as the source: ' + r.stdout);
     const shown = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
-    assert.ok(Object.keys(shown).length > 0 && shown.qualityBar !== 97, 'the factory defaults are shown, not the skipped file or {}');
+    assert.ok(shown.mode === 'off' && shown.qualityBar !== 97, 'your own unread file reads as off, never as the skipped file or the factory defaults');
     assert.equal(r.stdout.split('Skipped ').length - 1, 1, 'the file is named once');
     // Run from the home folder the project config path and the global path are one file: it is still named once.
     const atHome = spawnSync(process.execPath, [CONFIGURE, '--list'], { cwd: p.home, env: sandboxEnv(p.home), encoding: 'utf8', timeout: 60000 });
@@ -127,8 +127,8 @@ test('--list names an over-size config once when the global and project paths ar
   const r = spawnSync(process.execPath, [CONFIGURE, '--list'], { cwd: link, env: sandboxEnv(p.home), encoding: 'utf8', timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.split('Skipped ').length - 1, 1, 'one file reached by two spellings is named once: ' + r.stdout);
-  assert.ok(!r.stdout.includes('Effective config'), 'the skipped file is not named as a source under either spelling: ' + r.stdout);
-  assert.ok(r.stdout.includes('No usable .coaltipple.json'), r.stdout);
+  assert.ok(!/(from|\+) (global|project) /.test(r.stdout), 'the skipped file is not named as a source under either spelling: ' + r.stdout);
+  assert.ok(r.stdout.includes('your own file, which counts as off'), r.stdout);
 });
 
 test('an out-of-range int is rejected with the schema message and writes nothing (either target)', () => {
