@@ -19,6 +19,7 @@
   // ## Routing direction: delegation = push work DOWN to save tokens; escalation = push UP for quality; auto = both.
   // # Setting type: String (auto, delegation, escalation, off)
   // # Default value: auto
+  // ## A value of your own outside these four reads as off, and the session start says so.
   "mode": "auto",
 
   // ## Acceptable-quality bar: a result must clear it, or routing climbs the model ladder. Grade picks the

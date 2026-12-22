@@ -325,7 +325,7 @@ function clampKeywords(global, project) {
 
 // CB-R1 class (R14; CoalBoard 0a4163b is the exemplar, the shipped conductor carries the same
 // fix): an UNKNOWN value -- not in the key's enum, or not even a string -- reads as ABSENT inside
-// the clamp (a project's falls to the effective global, a global's to the schema default), and
+// the clamp (a project's falls to the effective global; your own updateMode to ask, your own mode to off, ownMode below), and
 // the merged value is the CANONICAL enum literal, never the config string. The old `continue`
 // left the raw junk as the shallow-merge result and trusted "the schema clamps it downstream",
 // but the schema validates WRITES (configure.mjs); a READ of the merged object (configure --list,
@@ -336,10 +336,26 @@ function enumLiteral(order, v) {
   const i = order.indexOf(v.toLowerCase());
   return i === -1 ? null : order[i];
 }
+// Your own `mode`, read before any merge: absent is the default, one of the four (blanks and case ignored) is that value, anything else you wrote reads as off.
+// The trim lives here only: inside enumLiteral it would also turn an updateMode of " auto " into standing consent.
+function ownMode(v) {
+  if (v === undefined) return { mode: null, unreadable: false };
+  const m = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return SAFER_ENUM.mode.includes(m) ? { mode: m, unreadable: false } : { mode: 'off', unreadable: true };
+}
 function applySaferValueWins(merged, global, project, root, notices) {
+  // Your own mode and updateMode are read before any project value, with or without a project file.
+  const mine = ownMode(global.mode);
+  if (global.mode !== undefined) merged.mode = mine.mode;
+  if (mine.unreadable) notices?.push('"mode" in your own config file holds a value that is not auto, delegation, escalation or off, so it reads as off.');
+  if (global.updateMode !== undefined) {
+    const u = enumLiteral(SAFER_ENUM.updateMode, global.updateMode);
+    merged.updateMode = u ?? 'ask';
+    if (u === null) notices?.push('"updateMode" in your own config file holds a value that is not ask, auto, remind or off, so it reads as ask.');
+  }
   for (const [key, order] of Object.entries(SAFER_ENUM)) {
     if (project[key] === undefined) continue;
-    const g = enumLiteral(order, global[key]);
+    const g = key === 'mode' ? mine.mode : enumLiteral(order, global[key]);
     const effectiveGlobal = g !== null ? g : SCHEMA_DEFAULT_ENUM[key];
     const p = enumLiteral(order, project[key]);
     merged[key] = p !== null && order.indexOf(p) <= order.indexOf(effectiveGlobal) ? p : effectiveGlobal; // project may not move PAST the effective global toward the weaker end

@@ -202,7 +202,7 @@ function main() {
     }
     const isSkipped = (p) => skippedKeys.has(realKey(p));
     for (const p of skipped) console.log(`Skipped ${p}: larger than ${MAX_CONFIG_BYTES} bytes, read as absent.`);
-    for (const n of notices) console.log(n); // each refused contextFiles entry, one line, on stdout like the Skipped notices
+    for (const n of notices) console.log(n); // each refused contextFiles entry and each unreadable own mode or updateMode, one line, on stdout like the Skipped notices
     const hasGlobal = fs.existsSync(globalPath) && !isSkipped(globalPath);
     const hasProject = projectReadPath !== null && fs.existsSync(projectReadPath) && !isSkipped(projectReadPath);
     if (!hasGlobal && !hasProject) {

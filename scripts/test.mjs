@@ -33,6 +33,7 @@ const TESTS = [
   'scripts/lib/configure-readonly.test.mjs',
   'scripts/lib/config-edit.test.mjs',
   'scripts/lib/conductor.test.mjs',
+'scripts/lib/own-mode-reading.test.mjs',
   'scripts/lib/conductor-update.test.mjs',
   'scripts/lib/install.test.mjs',
   'scripts/lib/physical-path.test.mjs',
