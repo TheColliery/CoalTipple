@@ -16,10 +16,10 @@ const CONFIGURE = path.join(ROOM, 'scripts', 'configure.mjs');
 const EVENTS = ['UserPromptSubmit', 'SessionStart'];
 
 // own, project: a config object, or undefined for no file.
-function sandbox(t, own, project) {
+function sandbox(t, own, project, name = '') {
   const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'ct-ownmode-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
-  const home = path.join(base, 'home');
+  const home = path.join(base, 'home' + name);
   const proj = path.join(home, 'proj');
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
@@ -60,6 +60,13 @@ for (const [label, hook] of HOOKS) {
       isLine(hookOut(hook, 'SessionStart', s), s);
       assert.equal(merged(s).mode, 'off', 'loader, mode ' + JSON.stringify(v));
     }
+  });
+  test(`${label}: a path with U+2028 or DEL is escaped on the off line`, (t) => {
+    const marks = [String.fromCharCode(0x2028), String.fromCharCode(0x7f)];
+    const s = sandbox(t, { mode: 'of' }, undefined, marks.join(''));
+    const out = hookOut(hook, 'SessionStart', s);
+    assert.ok(out.startsWith('[CoalTipple] Routing is OFF: "mode"'), out);
+    for (const m of marks) assert.ok(!out.includes(m), out);
   });
   test(`${label}: the value is never echoed and the off line writes no update stamp`, (t) => {
     const s = sandbox(t, { mode: 'zz-marker-zz' });

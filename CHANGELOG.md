@@ -2,6 +2,23 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.0.0] - 2026-12-22
+
+a mode or a config file of yours that cannot be read switches routing off
+
+### Changed
+- Breaking. Set `mode` in your own config file to `auto`, `delegation`, `escalation` or `off`, or delete the key for the default. `null` counts as present. Blanks around a value and its case are ignored. Any other value reads as `off`.
+- A config file of yours that is there and cannot be read counts as routing off: not JSON, not a JSON object, a folder, a link whose target is missing, over 1 MiB, or unreadable. A link to a good file is followed and read. A pipe, a device or a socket at the config's name counts as no file.
+- When nothing else switches routing off, the session start prints one line that names the key or the file and the reason, never the value or the content. Save the file as JSON in UTF-8, or delete it for the defaults.
+- A file with a stray byte that still parses is read as it is. A project file still only lowers `mode`.
+- A project file that is there and cannot be read adds no key, and the top-tier question is asked. So does a project config behind a link, unless a project file ahead of it was read. Your own `never` still holds.
+- Named residuals, at prose strength, none claimed closed: an own `fastModeOnLatencyRequest`, `gitRecoveryBoundary` or `memoryOffer` outside its set reads as its schema default, by the agent's reading.
+
+### Fixed
+- `configure.mjs --list` shows the reading the hook gives: an own `mode` outside its four values reads as `off` with one notice line that names the key, an own config file that cannot be read is named with its reason, and an own `updateMode` outside `ask`, `auto`, `remind` and `off` shows `ask`, as the hook reads it.
+- The session-start text names an own `fableConsent` value that cannot be read beside an own `false`: both ask each time.
+- `SKILL.md`, `commands/update.md` and the sample config name an own `mode` outside its four values among the routing off-states (T-63t2-7).
+
 ## [2.0.2] - 2026-12-21
 
 a consent or routing value you wrote that cannot be read asks or switches off

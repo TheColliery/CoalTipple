@@ -85,7 +85,7 @@ function printHelp() {
 // CWK-120 ride-along (a) -- `JSON.parse(x) || {}` only substitutes {} for a FALSY
 // parse result (null/0/false/''); a truthy non-object (`[1,2]`, `"str"`, a bare
 // number) passed straight through as the "config", the same class config-load.mjs's
-// readJsonc already guards (isPlainObj). Reject it here too, at the CLI's own
+// readState already guards. Reject it here too, at the CLI's own
 // fail-loud boundary, rather than letting a malformed-but-truthy file silently
 // become the effective config.
 function parseConfig(content) {
@@ -184,10 +184,11 @@ function main() {
   if (nonTargetArgs.length === 0 || (nonTargetArgs.length === 1 && nonTargetArgs[0] === '--list')) {
     let merged;
     const notices = [];
-    try { merged = loadMergedConfig({ notices }); } catch (e) {
+    const unread = {}; // which of the two files is there and cannot be read
+    try { merged = loadMergedConfig({ notices, unread }); } catch (e) {
       console.error(`Error: cannot read config cascade: ${e.message}`); process.exitCode = 1; return;
     }
-    // A config over the byte bound was read as absent by loadMergedConfig (config-bound.mjs): say so, and never name it as a source of what is shown.
+    // A config over the byte bound was not read by loadMergedConfig (config-bound.mjs): say so, and never name it as a source of what is shown.
     // The notice goes to stdout, the stream the other --list notices below already use.
     const overBound = (p) => { try { return fs.statSync(p).size > MAX_CONFIG_BYTES; } catch { return false; } };
     // Two spellings of one file (macOS spells a temp folder /var/... and /private/var/..., a link spells it by its own name) are ONE file, so the skipped set is keyed on the
@@ -201,16 +202,18 @@ function main() {
       skippedKeys.add(realKey(p));
     }
     const isSkipped = (p) => skippedKeys.has(realKey(p));
-    for (const p of skipped) console.log(`Skipped ${p}: larger than ${MAX_CONFIG_BYTES} bytes, read as absent.`);
-    for (const n of notices) console.log(n); // each refused contextFiles entry and each unreadable own mode or updateMode, one line, on stdout like the Skipped notices
-    const hasGlobal = fs.existsSync(globalPath) && !isSkipped(globalPath);
-    const hasProject = projectReadPath !== null && fs.existsSync(projectReadPath) && !isSkipped(projectReadPath);
-    if (!hasGlobal && !hasProject) {
-      console.log(skipped.length ? 'No usable .coaltipple.json (global or project) — showing factory defaults:' : 'No .coaltipple.json yet (global or project) — showing factory defaults:');
+    const isOwn = (p) => realKey(p) === realKey(globalPath);
+    for (const p of skipped) console.log(`Skipped ${p}: larger than ${MAX_CONFIG_BYTES} bytes, ${unread.own && isOwn(p) ? 'so your own file counts as off' : 'read as absent'}.`);
+    const ownSkipped = unread.own && skipped.some(isOwn); // the Skipped line above already says it for your own file
+    for (const n of notices) if (!(ownSkipped && n.startsWith('your own config file '))) console.log(n); // each unread config file, refused contextFiles entry and unreadable own mode or updateMode, one line, on stdout like the Skipped notices
+    const hasGlobal = !unread.own && fs.existsSync(globalPath) && !isSkipped(globalPath);
+    const hasProject = unread.projectRead && projectReadPath !== null && fs.existsSync(projectReadPath) && !isSkipped(projectReadPath);
+    if (!hasGlobal && !hasProject && !unread.own) {
+      console.log(skipped.length || unread.project ? 'No usable .coaltipple.json (global or project) — showing factory defaults:' : 'No .coaltipple.json yet (global or project) — showing factory defaults:');
       // 30a (class iv): the header above promises the factory defaults; when the factory file cannot be read the loader's own defaults stand and that is said.
       try { merged = parseConfig(readConfigBounded(factoryCfg)); } catch (e) { console.log(`Note: the factory file ${factoryCfg} is unreadable (${e.code ?? e.message}); showing the loader's own defaults instead.`); }
     } else {
-      const sources = [hasGlobal ? `global ${globalPath}` : null, hasProject ? `project ${projectReadPath}` : null].filter(Boolean);
+      const sources = [hasGlobal ? `global ${globalPath}` : null, unread.own ? 'your own file, which counts as off' : null, hasProject ? `project ${projectReadPath}` : null].filter(Boolean);
       console.log(`Effective config (project > global; from ${sources.join(' + ')}):`);
     }
     console.log(JSON.stringify(merged, null, 2));
@@ -298,7 +301,9 @@ function main() {
       }
     }
   } catch (e) {
-    console.error(`Error: cannot read/parse config: ${e.message}`); process.exitCode = 1; return;
+    // A parse failure quotes a piece of the file, so its words are not passed on.
+    const why = e.code ? e.message : `${e instanceof SyntaxError ? 'not valid JSON' : e.message}; save it as JSON in UTF-8, or delete it`;
+    console.error(`Error: cannot read/parse config: ${why}`); process.exitCode = 1; return;
   }
   if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
 

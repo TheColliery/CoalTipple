@@ -25,14 +25,17 @@ function folderRecordHolds(store, folder, ino) {
   if (rec.ino == null) return ino == null;
   return typeof rec.ino === 'string' && typeof ino === 'string' && rec.ino === ino;
 }
-// user, project: the parsed config objects (or null); folder: the session folder's real path; ino: its inode as a decimal string or null; store: the parsed folder store or null.
-function decideFable(user, project, folder, ino, store) {
+// user, project: the parsed config objects (or null); folder: the session folder's real path; ino: its inode as a decimal string or null; store: the parsed folder store or null;
+// unread: which of the two files is there and cannot be read (default: both were readable).
+function decideFable(user, project, folder, ino, store, unread = {}) {
   const u = fableValue(user && user.fableConsent);
   const p = fableValue(project && project.fableConsent);
   if (u === 'never') return { answer: 'never', why: 'your own file says never' };
   if (p === 'never') return { answer: 'never', why: 'this project file says never' };
   if (p === false) return { answer: 'ask', why: 'this project file says ask' };
   if (u === false) return { answer: 'ask', why: 'your own file says ask' };
+  if (unread.own) return { answer: 'ask', why: 'your own file cannot be read' }; // a file that is there and unread is never followed by a branch that starts a paid worker unasked
+  if (unread.project) return { answer: 'ask', why: 'this project file cannot be read' };
   if (u === true) return { answer: 'always', why: 'your own file says always' };
   if (user && user.fableConsent !== undefined && u === undefined) return { answer: 'ask', why: 'your own file holds a value I cannot read' }; // a value you wrote that is not true, false or never never reads as the branch that asks less
   if (folderRecordHolds(store, folder, ino)) return { answer: 'always', why: 'your answer for this folder' };

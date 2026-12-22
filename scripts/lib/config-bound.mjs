@@ -5,7 +5,7 @@
 //
 // readConfigBounded(file, root?) -> the file's text, or throws: the usual fs error (ENOENT, EISDIR, ...), an Error whose
 // `code` is ECONFIGSIZE when the file is over the bound, or (29nn) ELINK / ECHANGED when the file is not the one that was
-// checked (below). The callers decide what a refusal means for them: the config loader reads it as absent, configure.mjs and
+// checked (below). The callers decide what a refusal means for them: the config loader reads it as a file that cannot be read, configure.mjs and
 // verify.mjs fail with the message, and the conductor (which cannot import this module, Phoenix #9) carries an inline copy of
 // the constant and of the openChecked block, held equal by scripts/lib/jsonc-sync.mjs (the constant) and scripts/verify.mjs
 // (the block).
