@@ -2,6 +2,20 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.0.1] - 2026-12-25
+
+A security fix: update now, on every system
+
+### Security
+- This release addresses 5 security faults. Update now, on every system.
+- If you run a script from a clone of this repository, update the clone too: updating the installed plugin does not change it.
+
+### Changed
+- When the old config a run read is moved to `.bak`, the run says how to commit its removal if git tracks it.
+- Your own global settings file stays where it is.
+- A settings file that is not valid UTF-8 is refused by name: nothing is written and the run exits 1.
+- The update command says where to run its check.
+
 ## [3.0.0] - 2026-12-22
 
 a mode or a config file of yours that cannot be read switches routing off

@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { nodeScript } from './lib/shell-quote.mjs';
 import { TARGETS, ACTUATING, detectPresentAgents } from './lib/targets.mjs';
 import { loadInstallRecord, saveInstallRecord, folderHashes, sameHashes, recordFile, removeStrayRecordTemps } from './lib/install-record.mjs';
 import { isDistSkipped } from './lib/dist-skip.mjs';
@@ -688,12 +689,12 @@ if (isGlobalFlag && !targetArg) {
   console.log(`\nCoalTipple --global: seeding the global default config + shared ranking`);
   seedGlobalConfig();
   seedGlobalRanking();
-  console.log(`\nDone. Per-project overrides: node scripts/configure.mjs --project ...`);
+  console.log(`\nDone. Per-project overrides: ${nodeScript('configure.mjs')} --project ...`);
   process.exit(process.exitCode || 0);
 }
 
 if (!targetArg) {
-  console.error(`Usage: node scripts/install.mjs [--uninstall|--reset|--global] <${Object.keys(TARGETS).join('|')}|all|PATH>`);
+  console.error(`Usage: ${nodeScript('install.mjs')} [--uninstall|--reset|--global] <${Object.keys(TARGETS).join('|')}|all|PATH>`);
   process.exit(2);
 }
 const key = targetArg.toLowerCase();
@@ -705,8 +706,8 @@ if (key === 'all') {
   const { present, absent } = detectPresentAgents(process.cwd());
   if (!present.length) {
     // CoalTipple routes only where the agent's spawn tool takes a worker model + effort (targets.mjs ACTUATING): today Claude Code alone, which `all` never auto-detects (its install is the plugin).
-    console.log(`\nCoalTipple 'all': nothing to install. Routing actuates only on an agent whose spawn tool takes a worker model and effort; today that is Claude Code alone, and its install is the plugin: claude plugin install coaltipple@coaltipple (from a source checkout: node scripts/install.mjs claude).`);
-    console.log(`  Another agent can still be named explicitly (node scripts/install.mjs <${Object.keys(TARGETS).filter((k) => !ACTUATING.has(k)).join('|')}>); the files copy, routing does not actuate there.`);
+    console.log(`\nCoalTipple 'all': nothing to install. Routing actuates only on an agent whose spawn tool takes a worker model and effort; today that is Claude Code alone, and its install is the plugin: claude plugin install coaltipple@coaltipple (from a source checkout: ${nodeScript('install.mjs')} claude).`);
+    console.log(`  Another agent can still be named explicitly: ${nodeScript('install.mjs')} one of these names: ${Object.keys(TARGETS).filter((k) => !ACTUATING.has(k)).join(', ')}. The files copy, routing does not actuate there.`);
     process.exit(0);
   }
   console.log(`\nCoalTipple 'all' — detected: ${present.join(', ')}${absent.length ? `  ·  skipped: ${absent.join(', ')}` : ''}`);
@@ -717,7 +718,7 @@ if (key === 'all') {
   console.log('\nSeeding shared ranking + project files...');
   seedGlobalRanking();
   seedProjectFiles();
-  console.log(`\nDone: ${present.length} agent(s) -> ${seen.size} dir(s). Verify: node scripts/verify.mjs`);
+  console.log(`\nDone: ${present.length} agent(s) -> ${seen.size} dir(s). Verify: ${nodeScript('verify.mjs')}`);
   process.exit(process.exitCode || 0);
 }
 
@@ -762,7 +763,7 @@ if (isGlobalInstall(key, dest)) {
   console.log('\nSeeding global config + shared ranking...');
   seedGlobalConfig();
   seedGlobalRanking();
-  console.log(`\nDone. Per-project overrides: node scripts/configure.mjs --project ...   Verify: node scripts/verify.mjs`);
+  console.log(`\nDone. Per-project overrides: ${nodeScript('configure.mjs')} --project ...   Verify: ${nodeScript('verify.mjs')}`);
 } else {
   const isNamedAgent = key in TARGETS;
   const projectRoot = isNamedAgent ? process.cwd() : pathTargetRoot(dest);
@@ -772,5 +773,5 @@ if (isGlobalInstall(key, dest)) {
   }
   seedGlobalRanking();
   seedProjectFiles(false, projectRoot);
-  console.log(`\nDone. Verify: node scripts/verify.mjs`);
+  console.log(`\nDone. Verify: ${nodeScript('verify.mjs')}`);
 }

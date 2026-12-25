@@ -3,7 +3,7 @@
 // not ours to trust. The size is taken from the open file (fstat on the descriptor, not a path check that a swap could
 // outrun) BEFORE any content is read.
 //
-// readConfigBounded(file, root?) -> the file's text, or throws: the usual fs error (ENOENT, EISDIR, ...), an Error whose
+// readConfigBounded(file, root?, requireUtf8?) -> the file's text (with requireUtf8, ENOTUTF8 for bytes that are not UTF-8), or throws: the usual fs error (ENOENT, EISDIR, ...), an Error whose
 // `code` is ECONFIGSIZE when the file is over the bound, or (29nn) ELINK / ECHANGED when the file is not the one that was
 // checked (below). The callers decide what a refusal means for them: the config loader reads it as a file that cannot be read, configure.mjs and
 // verify.mjs fail with the message, and the conductor (which cannot import this module, Phoenix #9) carries an inline copy of
@@ -23,6 +23,7 @@
 // file's own lstat is still read, because the lstat, the open and the fstat then all agree on the outside file. Node's fs offers no
 // handle-relative walk on any platform (29np), so this residual (the 29nd form's T-82) is a stated limit, marked at the open below. (2) A hard link PLANTED BEFORE the check is not seen
 // (the check and the handle see one inode); one swapped in AFTER the check is refused.
+import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -64,15 +65,19 @@ function openChecked(file, root) {
   }
 }
 // Reads an already-opened config, never past the bound: the size was checked before this read, and the file can grow in between. null = over the bound.
-function readBounded(fd) {
+function readBytes(fd) {
   const buf = Buffer.alloc(MAX_CONFIG_BYTES + 1);
   let n = 0;
   for (let got = 1; got > 0 && n < buf.length; n += got) got = fs.readSync(fd, buf, n, buf.length - n, null);
-  return n > MAX_CONFIG_BYTES ? null : buf.toString('utf8', 0, n);
+  return n > MAX_CONFIG_BYTES ? null : buf.subarray(0, n);
+}
+function readBounded(fd) {
+  const bytes = readBytes(fd);
+  return bytes === null ? null : bytes.toString('utf8');
 }
 // </identity-read-shared: openChecked>
 
-export function readConfigBounded(file, root) {
+export function readConfigBounded(file, root, requireUtf8 = false) {
   const { fd, size } = openChecked(file, root);
   try {
     if (size > MAX_CONFIG_BYTES) {
@@ -80,13 +85,18 @@ export function readConfigBounded(file, root) {
       e.code = 'ECONFIGSIZE';
       throw e;
     }
-    const text = readBounded(fd);
-    if (text === null) {
+    const bytes = readBytes(fd);
+    if (bytes === null) {
       const e = new Error(`config is larger than ${MAX_CONFIG_BYTES} bytes (it grew while being read): ${file}`);
       e.code = 'ECONFIGSIZE';
       throw e;
     }
-    return text;
+    if (requireUtf8 && !isUtf8(bytes)) { // asked for by a writer: a decode would replace the bad bytes, and a rewrite would then keep the replacements
+      const e = new Error(`${file} is not valid UTF-8; save it as JSON in UTF-8, or delete it`);
+      e.code = 'ENOTUTF8';
+      throw e;
+    }
+    return bytes.toString('utf8');
   } finally {
     fs.closeSync(fd);
   }

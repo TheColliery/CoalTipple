@@ -18,28 +18,8 @@
 //     limit; the rename itself loses nothing the user has not already been told about.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { gitEnv } from './git-env.mjs';
 import { readConfigBounded } from './config-bound.mjs';
 import { refuseIfReadOnly, isNoWriteFile } from './readonly-refusal.mjs';
-
-const GIT_PROBE_MS = 10000;
-
-// True only when git says the file is tracked. Any other answer (not a repository, git missing, a timeout, a spawn error) reads as
-// false: the probe only decides whether to add a sentence of advice, never whether to move the file. GIT_* is stripped from the child's
-// environment (gitEnv) and the folder search above the project root is capped (ceilingDir). On Windows the current folder is not searched
-// for the executable (CWE-426): Node reads that switch from THIS process's environment, so it is set here, before the spawn.
-export function trackedByGit(file, ceilingDir) {
-  try {
-    if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';
-    const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', path.basename(file)], {
-      cwd: path.dirname(file), env: gitEnv(ceilingDir), stdio: 'ignore', timeout: GIT_PROBE_MS, windowsHide: true,
-    });
-    return r.status === 0;
-  } catch {
-    return false;
-  }
-}
 
 // What an lstat of the legacy NAME shows after a refused rename: 'kept' (something is there), 'gone' (ENOENT), 'unchecked' (the lstat threw
 // for another reason, so nothing is claimed). No answer is preset.
@@ -50,7 +30,7 @@ function stateOfName(p) {
 // Retires one SEEDED legacy file. `snapshot` is the text the seeding read returned (null when it did not run). Returns true when the file
 // was moved and the backup matches the snapshot; false on anything else, after saying why (the caller sets the exit code from the return).
 // `log` and `warn` print one line each (console.log and console.warn).
-export function retireSeededLegacy({ legacy, snapshot, configPath, ceilingDir, log, warn }) {
+export function retireSeededLegacy({ legacy, snapshot, configPath, log, warn }) {
   const bak = `${legacy}.bak`;
   if (snapshot === null || snapshot === undefined) {
     warn(`Warning: ${legacy} was not read by this run, so nothing was moved. The new config at ${configPath} was written; check ${legacy} by hand.`);
@@ -65,7 +45,6 @@ export function retireSeededLegacy({ legacy, snapshot, configPath, ceilingDir, l
   // 29nf: read before the move, since afterwards the legacy name is gone. An unreadable mode says nothing (false), never a guess.
   let wasReadOnly = false;
   try { wasReadOnly = isNoWriteFile(fs.lstatSync(legacy)); } catch { /* the move below reports what it finds */ }
-  const tracked = trackedByGit(legacy, ceilingDir); // before the move: afterwards the name is gone and git would answer for nothing
   let hadBak = false;
   try { fs.lstatSync(bak); hadBak = true; } catch { /* absent, or unreadable: the line says "no earlier backup" only when this lstat found none */ }
   try {
@@ -78,23 +57,23 @@ export function retireSeededLegacy({ legacy, snapshot, configPath, ceilingDir, l
     else warn(`Warning: could not move ${legacy} to ${bak} (${why}), and ${legacy} could not be checked afterwards, so nothing is claimed about it. The new config at ${configPath} was written; look at ${legacy} by hand.`);
     return false;
   }
-  // The legacy name is gone from here on: say what git will show, in every outcome below.
-  const trackedLine = () => { if (tracked) log(`${legacy} is tracked by git: commit its removal (git add -A -- ${legacy}). ${bak} is untracked and yours to keep or delete.`); };
+  // The legacy name is gone from here on: say what to commit, in every outcome below. Whether git tracks it is not asked (this file starts no program).
+  const removalLine = () => log(`If git tracks ${legacy}, commit its removal (git add -A -- ${legacy}).`);
   let back = null;
   try {
     if (fs.lstatSync(bak).isFile()) back = readConfigBounded(bak, path.dirname(bak)); // a regular file only: a link planted at the name is never followed; 29nn: the handle is compared with the lstat, so a file swapped in at the name is refused (read as unreadable below)
   } catch { /* back stays null */ }
   if (back === null) {
     warn(`Warning: moved ${legacy} to ${bak}, but could not read the backup back to compare it with what was migrated. The new config at ${configPath} was written; check ${bak} by hand.`);
-    trackedLine();
+    removalLine();
     return false;
   }
   if (back !== snapshot) {
     warn(`Warning: ${bak} differs from what this run migrated: ${legacy} changed after it was read, so ${configPath} does not include that change. Merge it from ${bak} by hand; ${bak} is yours to keep or delete.`);
-    trackedLine();
+    removalLine();
     return false;
   }
   log(`Migrated the project config to ${configPath}; the old file is kept as ${bak}${wasReadOnly ? ', read-only as it was' : ''} (${hadBak ? 'replaced an earlier backup' : 'no earlier backup'}). It is yours to keep or delete; nothing sweeps it.`);
-  trackedLine();
+  removalLine();
   return true;
 }

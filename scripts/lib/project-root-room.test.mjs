@@ -138,11 +138,11 @@ test('inside home, a .git of yours above home does not mark the project, and the
 
 test('a session started AT home reads home\'s config, never one above it', (t) => {
   const { base, home } = aboveHome(t);
-  cfg(home, START_CFG);
+  cfg(home, MID_CFG); // not START_CFG: at home, .claude/.coaltipple.json is your own global file, never a project's (own-global-legacy.test.mjs)
   const env = envFor(base, home, {});
   for (const hook of HOOKS) {
     const out = session(hook, home, env);
-    assert.ok(out.includes(START_CFG[2]) && !out.includes(OUTER_CFG[2]) && !out.includes('NOT READ'), hook);
+    assert.ok(out.includes(MID_CFG[2]) && !out.includes(OUTER_CFG[2]) && !out.includes('NOT READ'), hook);
   }
 });
 

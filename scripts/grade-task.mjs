@@ -12,6 +12,7 @@
 import { grade } from './lib/grade.mjs';
 import { loadMergedConfig, globalStateDir } from './lib/config-load.mjs';
 import { loadRanking, resolveWorker } from './lib/classify.mjs';
+import { nodeScript } from './lib/shell-quote.mjs';
 
 // A flag-shaped next token means the user forgot the value -- error rather than
 // silently swallowing the next flag as data (configure.mjs's M7a fix, ported here;
@@ -19,7 +20,7 @@ import { loadRanking, resolveWorker } from './lib/classify.mjs';
 // file {path:"--size-units"} AND silently drop --size-units' own value).
 const looksLikeFlag = (s) => typeof s === 'string' && s.startsWith('-');
 
-const USAGE = 'Usage: node scripts/grade-task.mjs --prompt "<task text>" [--file path[:lines] ...] [--size-units N]';
+const USAGE = `Usage: ${nodeScript('grade-task.mjs')} --prompt "<task text>" [--file path[:lines] ...] [--size-units N]`;
 
 function parseArgs(argv) {
   const out = { prompt: '', files: [], sizeUnits: 0 };
