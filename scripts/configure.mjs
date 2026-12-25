@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
-import { quotePath } from './lib/shell-quote.mjs'; // a command with a path is printed only for a safe path (t613)
+import { quotePath, nodeScript } from './lib/shell-quote.mjs'; // a command with a path is printed only for a safe path (t613)
 import { loadMergedConfig, globalConfigPath, projectConfigPath, projectWriteTarget, moveLegacyAside, writeConfigAtomic, containedProjectPath, findGitRoot, sessionStart } from './lib/config-load.mjs';
 import { stripJsonc } from './lib/jsonc.mjs';
 import { readConfigBounded, MAX_CONFIG_BYTES } from './lib/config-bound.mjs';
@@ -60,7 +60,7 @@ const factoryCfg = path.join(repo, 'platform-configs', '.coaltipple.json');
 function printHelp() {
   const lines = [
     'CoalTipple Configurator Utility',
-    'Usage: node scripts/configure.mjs [--project] [options]',
+    `Usage: ${nodeScript('configure.mjs')} [--project] [options]`,
     '',
     'Target (default = GLOBAL):',
     '  (none)                                   Write the GLOBAL config ~/.claude/.coaltipple.json (your defaults for ALL projects)',
@@ -76,9 +76,9 @@ function printHelp() {
   lines.push(`  ${'--help, -h'.padEnd(40)} Show this help message`);
   lines.push('');
   lines.push('Examples:');
-  lines.push('  node scripts/configure.mjs --qualityBar 85 --mode delegation   # edits the GLOBAL defaults');
-  lines.push('  node scripts/configure.mjs --project --qualityBar 90           # edits THIS project only');
-  lines.push('  node scripts/configure.mjs --sensitive auth,crypto,payments');
+  lines.push(`  ${nodeScript('configure.mjs')} --qualityBar 85 --mode delegation   # edits the GLOBAL defaults`);
+  lines.push(`  ${nodeScript('configure.mjs')} --project --qualityBar 90           # edits THIS project only`);
+  lines.push(`  ${nodeScript('configure.mjs')} --sensitive auth,crypto,payments`);
   console.log(lines.join('\n'));
 }
 
@@ -284,12 +284,12 @@ function main() {
   let seedSnapshot = null; // 29mj: the text the seeding read returned, BEFORE the BOM strip below; the backup is compared with it after the move
   try {
     try {
-      text = readConfigBounded(configPath, readRoot);
+      text = readConfigBounded(configPath, readRoot, true); // a file that is not UTF-8 is refused: rewriting it would change its bytes
       parseConfig(text); // validate it parses before we touch it
     } catch (readErr) {
       if (readErr.code !== 'ENOENT') throw readErr; // real read/parse failure -> fail loud below
       if (toProject && writeTarget.legacyToRemove) {
-        const seed = readConfigBounded(writeTarget.legacyToRemove, readRoot);
+        const seed = readConfigBounded(writeTarget.legacyToRemove, readRoot, true);
         text = seed;
         seedSnapshot = seed; // the text before the BOM strip below, so the comparison after the move compares like with like
         parseConfig(text); // same parse-before-touch guarantee as the normal path
@@ -354,14 +354,13 @@ function main() {
     // only after that succeeds do we best-effort drop the legacy one -- a failed
     // delete never undoes a successful write (CoalWash's writeUpdateStamp idiom).
     if (toProject) {
-      const ceilingDir = path.dirname(findGitRoot(sessionStart())); // the folder the git probe is never allowed to walk up into
       for (const legacy of [writeTarget.legacyToRemove, ...writeTarget.legacyAlso]) {
         if (!legacy) continue;
         try {
           if (legacy === seededFrom) {
             // 29mj: read + carried into the target -> retired by ONE rename to <legacy>.bak; nothing is deleted, so an edit made to it in
             // any window rides into the backup. A step that did not happen is said, and the exit code says it (false = said why).
-            const retired = retireSeededLegacy({ legacy, snapshot: seedSnapshot, configPath, ceilingDir, log: (m) => console.log(m), warn: (m) => console.warn(m) });
+            const retired = retireSeededLegacy({ legacy, snapshot: seedSnapshot, configPath, log: (m) => console.log(m), warn: (m) => console.warn(m) });
             if (!retired) process.exitCode = 1;
           } else {
             const to = moveLegacyAside(legacy); // never opened -> keep it, just stop it being a config path

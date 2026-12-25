@@ -29,7 +29,7 @@ test('no --prompt: prints usage and exits non-zero (fail-loud CLI, not a hook)',
   try {
     const r = run(home);
     assert.notEqual(r.status, 0);
-    assert.match(r.stdout, /Usage: node scripts\/grade-task\.mjs/);
+    assert.match(r.stdout, /Usage: node "[^"]*grade-task\.mjs"/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -157,7 +157,7 @@ for (const [label, args] of [['an unknown option', ['--prompt', 'x', '--bogus']]
       const r = run(home, ...args);
       assert.notEqual(r.status, 0, `must fail loud\n${r.stdout}`);
       assert.match(r.stderr, /unknown option/);
-      assert.match(r.stderr, /Usage: node scripts\/grade-task\.mjs/);
+      assert.match(r.stderr, /Usage: node "[^"]*grade-task\.mjs"/);
       assert.equal(r.stdout, '', 'no verdict is printed for input the tool did not understand');
     } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });

@@ -20,7 +20,7 @@
 //   descriptor (W-b1): a writer holds the legacy file open across the move and writes after it. The bytes are in the .bak; warn, exit 1.
 //   bak-oversize: the backup cannot be read back (it grew past the config size bound). Said, exit 1.
 //   an earlier .bak is replaced, and the line says so; with none, the line says there was none.
-//   a git-tracked legacy file: the line tells the user to commit its removal (skipped with no git).
+//   every migration says once what to commit if git tracks the old file; it asks nothing and gitignores nothing.
 //   unchanged (none): moved to .bak, byte for byte, exit 0, one line.
 // Zero-dep: node:test + node:assert. Each case works in ONE folder it makes under the OS temp root and removes only that folder, by name,
 // after checking its real path sits under the real temp root.
@@ -31,7 +31,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { gitEnv } from './git-env.mjs'; // the flock's one rule for a git child's environment (CWK-133/C-4)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOM = path.resolve(HERE, '..', '..');
@@ -205,7 +204,7 @@ test('an unchanged legacy config is moved to .bak byte for byte, the run says th
     assert.equal(migratedConfig(w).mode, 'off', 'the legacy content was carried into the new config');
     const line = lines(r).find((l) => l.includes(w.bak));
     assert.ok(line && /no earlier backup/i.test(line), `the line must say where the backup is and that there was no earlier one; got:\n${outputOf(r).trim()}`);
-    assert.ok(!/tracked by git/i.test(outputOf(r)), 'an untracked legacy file gets no git advice');
+    assert.equal(lines(r).filter((l) => l.startsWith(`If git tracks ${w.legacy}, commit its removal`)).length, 1, `one line says what to commit; got:\n${outputOf(r).trim()}`);
   } finally { removeWork(w.work); }
 });
 
@@ -221,20 +220,14 @@ test('an earlier .bak is replaced by the move, and the run says so', () => {
   } finally { removeWork(w.work); }
 });
 
-test('a git-tracked legacy config: the run tells the user to commit its removal, and the move still happens', (t) => {
+test('a migrated legacy config: the run says what to commit if git tracks it, gitignores nothing, and the move happens', () => {
   const w = makeWork();
   try {
-    const have = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 20000, env: gitEnv(w.work) });
-    if (have.error || have.status !== 0) { t.skip('no git on this machine'); return; }
-    const init = spawnSync('git', ['init', '-q'], { cwd: w.dir, encoding: 'utf8', timeout: 30000, env: gitEnv(w.work) });
-    if (init.status !== 0) { t.skip(`git init failed here: ${(init.stderr || '').trim()}`); return; }
-    const add = spawnSync('git', ['add', '--', path.relative(w.dir, w.legacy)], { cwd: w.dir, encoding: 'utf8', timeout: 30000, env: gitEnv(w.work) });
-    if (add.status !== 0) { t.skip(`git add failed here: ${(add.stderr || '').trim()}`); return; }
     const r = migrate(w, 'none');
     assert.equal(r.status, 0, `exit ${r.status}; stderr: ${r.stderr.trim()}`);
     assert.equal(fs.readFileSync(w.bak, 'utf8'), LEGACY_TEXT);
-    const out = outputOf(r);
-    assert.ok(lines(r).some((l) => l.includes(w.legacy) && /tracked by git: commit its removal/i.test(l)), `the run must say the legacy file is tracked and its removal is the user's to commit; got:\n${out.trim()}`);
+    const line = `If git tracks ${w.legacy}, commit its removal (git add -A -- ${w.legacy}).`;
+    assert.equal(lines(r).filter((l) => l === line).length, 1, `the line is printed exactly once; got:\n${outputOf(r).trim()}`);
     assert.ok(!fs.existsSync(path.join(w.dir, '.gitignore')), 'nothing is gitignored for the user');
   } finally { removeWork(w.work); }
 });

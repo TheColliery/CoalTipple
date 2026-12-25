@@ -265,7 +265,8 @@ test('migration-write: an OLD-location stamp past due fires the ask, then the wr
 });
 
 // 16e row 15 (reviewer): an installed plugin carries only commands/, hooks/ and skills/, so a self-update directive must not send the agent to
-// scripts/configure.mjs as THE way to save the choice. The global config file is the path every install has; configure.mjs is the source-checkout convenience.
+// scripts/configure.mjs to save the choice. The global config file is the path every install has; a hook line names no script (65s2: a relative script path
+// is read from whatever folder the shell stands in).
 const directiveLine = (stdout, head) => stdout.split(/\r?\n/).find((l) => l.includes(head)) || '';
 // E1 t132: the filename alone would also pass a directive that sent the agent to a PROJECT .coaltipple.json, so each directive is held to the whole qualified phrase
 // (the home path AND the CLAUDE_CONFIG_DIR qualification) and to naming no project location.
@@ -276,11 +277,10 @@ function assertNoScriptsDependency(line, what) {
   assert.ok(line.includes('~/.claude/.coaltipple.json'), `${what}: names the home path`);
   assert.doesNotMatch(line, /project|<gitroot>|coal\/coaltipple\.json/i, `${what}: must not name a project config location`);
   assert.match(line, /updateMode/, `${what}: names the key`);
-  const at = line.indexOf('configure.mjs');
-  if (at >= 0) assert.match(line.slice(Math.max(0, at - 160), at), /source checkout|has no scripts/, `${what}: configure.mjs is named only as the source-checkout convenience`);
+  assert.ok(!line.includes('configure.mjs'), `${what}: names no script:\n${line}`);
 }
 
-test('16e row 15: the ask directive saves the choice in the global config file, naming configure.mjs only as the source-checkout convenience', () => {
+test('16e row 15: the ask directive saves the choice in the global config file and names no script', () => {
   const home = mkHome();
   try {
     const r = run(SESSION, home);
@@ -306,6 +306,70 @@ test('16e row 15: commands/update.md tells the agent to set updateMode in the gl
   assert.match(step, /\.coaltipple\.json/);
   assert.match(step, /updateMode/);
   assert.match(step, /source checkout/);
+});
+
+test('no line the hook prints holds `node scripts/`, in either shipped copy', () => {
+  const plugin = path.join(path.dirname(HOOK), '..', 'plugin', 'hooks', 'coaltipple-conductor.js');
+  for (const hook of [HOOK, plugin]) {
+    const code = fs.readFileSync(hook, 'utf8').split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l));
+    assert.deepEqual(code.filter((l) => l.includes('node scripts/')), [], hook); // every print path, run or not
+    for (const updateMode of ['ask', 'auto', 'remind']) {
+      const home = mkHome({ updateMode });
+      try {
+        const r = spawnSync(process.execPath, [hook], { input: JSON.stringify(SESSION), cwd: home, env: sandboxEnv(home), encoding: 'utf8', timeout: 30000 });
+        assert.equal(r.status, 0, r.stderr);
+        assert.match(r.stdout, /self-update/, `${hook} ${updateMode}: the directive fires`);
+        assert.doesNotMatch(r.stdout, /node scripts\//, `${hook} ${updateMode}`);
+      } finally { fs.rmSync(home, { recursive: true, force: true }); }
+    }
+  }
+});
+
+test('no text file under plugin/ or platform-configs/ tells anyone to run `node scripts/`', () => {
+  const hits = [];
+  for (const [dir, atLeast] of [['plugin', 5], ['platform-configs', 1]]) {
+    const root = path.join(path.dirname(HOOK), '..', dir);
+    const files = fs.readdirSync(root, { recursive: true }).filter((f) => /\.(md|js|cjs|mjs|json|txt)$/.test(f));
+    assert.ok(files.length >= atLeast, `the walk reads ${dir}/`);
+    for (const f of files) {
+      fs.readFileSync(path.join(root, f), 'utf8').split(/\r?\n/).forEach((l, i) => {
+        if (l.includes('node scripts/') && !(/js$/.test(f) && /^\s*\/\//.test(l))) hits.push(`${dir}/${f}:${i + 1}`);
+      });
+    }
+  }
+  assert.deepEqual(hits, []);
+});
+
+test('nodeScript: a path it gives no command for is told in words only', async () => {
+  const { nodeScript } = await import('./shell-quote.mjs');
+  const said = nodeScript('configure.mjs', path.join(os.tmpdir(), "a'b"));
+  assert.doesNotMatch(said, /[<>|&;$`]|\bnode\b/);
+  assert.match(said, /configure\.mjs/);
+});
+
+test('the installer, configure and grade-task print no `node scripts/`; an installer run names the script by its full path', () => {
+  const repoRoot = path.join(path.dirname(HOOK), '..');
+  for (const n of ['install.mjs', 'configure.mjs', 'grade-task.mjs']) {
+    const code = fs.readFileSync(path.join(repoRoot, 'scripts', n), 'utf8').split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l));
+    assert.deepEqual(code.filter((l) => l.includes('node scripts/')), [], n);
+    assert.deepEqual(code.filter((l) => /nodeScript\('[^']*'\)\}[^`]*</.test(l) && !l.includes('Usage:')), [], n); // no printed command holds an angle bracket
+  }
+  const home = mkHome();
+  try {
+    for (const args of [['--global'], ['claude'], ['all'], [path.join(home, 'proj', '.agents', 'skills')], []]) {
+      const r = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'install.mjs'), ...args], { cwd: home, env: sandboxEnv(home), encoding: 'utf8', timeout: 60000 });
+      const out = r.stdout + r.stderr;
+      assert.equal(r.status, args.length ? 0 : 2, out);
+      assert.doesNotMatch(out, /node scripts\//, args.join(' '));
+      const commands = [...out.matchAll(/node "([^"]*)"/g)];
+      assert.ok(commands.length, args.join(' '));
+      for (const [, file] of commands) {
+        assert.ok(path.isAbsolute(file), file);
+        assert.equal(fs.realpathSync.native(file), fs.realpathSync.native(path.join(repoRoot, 'scripts', path.basename(file))), file);
+      }
+      for (const l of out.split(/\r?\n/)) if (l.includes('node "') && !l.startsWith('Usage:')) assert.doesNotMatch(l.slice(l.indexOf('node "')), /[<>]/, l);
+    }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 // 16e row 16 (the head's ruling (a): the docs follow the code). Routing off silences the WHOLE conductor, self-update and its stamp included: main() returns at

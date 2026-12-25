@@ -101,11 +101,12 @@
   // "modelTiers": { "reasoning": ["future-top-model"] },
 
   // ## Standing consent to route to the fable rung (the top rung above opus) WITHOUT asking each time. Fable is a
-  // ## real-money spawn, so unless this is true the agent asks ONCE per fable escalation (once / always-this-
-  // ## project / no); "no" drops to the top non-fable tier (opus). "always-this-project" writes true HERE (in
-  // ## the project override: `node scripts/configure.mjs --project --fableConsent true`). No cost math, no
-  // ## money-gate — one worker, one ask. Sensitive work keeps its never-down floor (a "no" stops at opus).
-  // # Setting type: Boolean
+  // ## real-money spawn, so the agent asks at a fable escalation, with four answers: (1) this once, nothing stored;
+  // ## (2) always in this project, kept in your own store under ~/.claude, never in a project file; (3) always in
+  // ## every project: this key true in your GLOBAL file; (4) no, which stays at the rung below fable. A project file
+  // ## may only lower this key (false or "never"). No cost math, no money-gate — one worker, one ask. Sensitive work
+  // ## keeps its never-down floor.
+  // # Setting type: false | true | "never"
   // # Default value: false (ask each time)
   "fableConsent": false,
 

@@ -24,7 +24,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { parseJsonc } from './jsonc.mjs';
 import { readConfigBounded } from './config-bound.mjs';
-import { containedPath, resolveAsOpened } from './contain.mjs';
+import { containedPath, physical, resolveAsOpened } from './contain.mjs';
 import { fableValue, startFolder } from './fable-consent.mjs';
 import { refuseIfReadOnly } from './readonly-refusal.mjs'; // T-29mj-2: a target with no write bit is refused by name before any temp file exists
 import { findMarkedRoot } from './project-root.cjs';
@@ -110,17 +110,25 @@ export const AGENT_DIR_ORDER = ['.claude', '.agents', '.gemini'];
 // infer "legacy = the tail of projectConfigCandidates" by position -- configure.mjs's
 // projectWriteTarget did exactly that, and growing the walk by one entry would have turned
 // LEGACY-1 into a write target. projectConfigCandidates below is built FROM this list.
-export function projectLegacyPaths(cwd = sessionStart()) {
+// Your own global settings file is never taken for a project's old config, although an old shape can spell its path (the home folder, or ~/.claude, as the
+// project root). Each side is compared two ways: the file as it resolves, and its resolved folder with its own name (your file may be a link). A side that
+// cannot be resolved is compared as written. The current coal/coaltipple.json paths are always candidates.
+function twoNames(file) {
+  const at = path.resolve(file);
+  return [physical(at) ?? at, path.join(physical(path.dirname(at)) ?? path.dirname(at), path.basename(at))];
+}
+export function projectLegacyPaths(cwd = sessionStart(), home = os.homedir()) {
   const root = findGitRoot(cwd);
+  const own = twoNames(globalConfigPath(home));
   return [
     path.join(root, '.claude', '.coaltipple.json'), // LEGACY-1: CT's own pre-campaign shape
     path.join(root, '.coaltipple.json'), // LEGACY-2 (UMB-133): the bare root dotfile -- what a user reasonably writes; never a candidate until now
-  ];
+  ].filter((c) => !twoNames(c).some((n) => own.includes(n)));
 }
-export function projectConfigCandidates(cwd = sessionStart()) {
+export function projectConfigCandidates(cwd = sessionStart(), home = os.homedir()) {
   const root = findGitRoot(cwd);
   const candidates = AGENT_DIR_ORDER.map((d) => path.join(root, d, 'coal', 'coaltipple.json'));
-  return candidates.concat(projectLegacyPaths(cwd)); // LEGACY, always last
+  return candidates.concat(projectLegacyPaths(cwd, home)); // LEGACY, always last
 }
 // E2-4 class (14a, hooks-safety.md section 10): the project's tool-owned paths arrive with a CLONED repo, so a link anywhere between the project root
 // and a candidate can point OUTSIDE the project. A candidate is used only when containedPath proves no link redirects it; a refused candidate is read as
@@ -128,10 +136,10 @@ export function projectConfigCandidates(cwd = sessionStart()) {
 export function containedProjectPath(cwd, target) {
   return containedPath(findGitRoot(cwd), target);
 }
-export function resolveProjectConfig(cwd = sessionStart()) {
+export function resolveProjectConfig(cwd = sessionStart(), home = os.homedir()) {
   const root = findGitRoot(cwd);
   const refused = [];
-  for (const c of projectConfigCandidates(cwd)) {
+  for (const c of projectConfigCandidates(cwd, home)) {
     if (containedPath(root, c) === null) { refused.push(c); continue; }
     if (fs.existsSync(c)) return { path: c, refused };
   }
@@ -468,7 +476,7 @@ export function loadMergedConfig({ cwd = sessionStart(), home = os.homedir(), no
   const own = readState(ownPath);
   const global = own.cfg;
   const root = findGitRoot(cwd);
-  const { path: projectFile, refused: above } = resolveProjectConfig(cwd); // refused: only the candidates before the one that is read
+  const { path: projectFile, refused: above } = resolveProjectConfig(cwd, home); // refused: only the candidates before the one that is read
   const theirs = projectFile ? readState(projectFile, root) : { cfg: {}, unread: null };
   const project = theirs.cfg;
   // a candidate before it that exists and that the containment check refuses is a project file that cannot be read too

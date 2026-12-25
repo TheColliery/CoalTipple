@@ -165,7 +165,7 @@ test('retireSeededLegacy refuses a .bak that has no write bit (made read-only af
   c.put(legacy, '{ "qualityBar": 70 }\n', 0o644);
   c.put(bak, 'EARLIER\n', 0o444);
   const warns = [];
-  const ok = retireSeededLegacy({ legacy, snapshot: '{ "qualityBar": 70 }\n', configPath: path.join(c.dir, 'new.json'), ceilingDir: path.dirname(c.dir), log: () => {}, warn: (m) => warns.push(m) });
+  const ok = retireSeededLegacy({ legacy, snapshot: '{ "qualityBar": 70 }\n', configPath: path.join(c.dir, 'new.json'), log: () => {}, warn: (m) => warns.push(m) });
   assert.equal(ok, false);
   assert.equal(fs.readFileSync(legacy, 'utf8'), '{ "qualityBar": 70 }\n', 'the legacy file was not moved');
   assert.equal(fs.readFileSync(bak, 'utf8'), 'EARLIER\n', 'the earlier backup was not replaced');

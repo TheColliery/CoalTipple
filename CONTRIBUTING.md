@@ -16,7 +16,7 @@ CoalTipple is the model/effort router of the [TheColliery](https://github.com/Th
 
 CoalTipple is **zero-dependency** (built using Node.js built-ins only, Node 22+). No `npm install` is required.
 
-Keep the verification gates green before and after making edits:
+Keep the verification gates green before and after making edits. Run the commands below from the top folder of your own clone of CoalTipple:
 
 ```bash
 # after editing a skill, hook, or manifest, rebuild the dist FIRST — verify checks dist-sync:

@@ -77,13 +77,23 @@ function containedPath(projectRoot, target) {
 // this room) -> .agents -> .gemini -> LEGACY-1 <gitroot>/.claude/.coaltipple.json
 // -> LEGACY-2 <gitroot>/.coaltipple.json.
 const AGENT_DIR_ORDER = ['.claude', '.agents', '.gemini'];
+// Your own global settings file is never taken for a project's old config, although an old shape can spell its path (the home folder, or ~/.claude, as the
+// project root). Each side is compared two ways: the file as it resolves, and its resolved folder with its own name (your file may be a link). A side that
+// cannot be resolved is compared as written. The current coal/coaltipple.json paths are always candidates.
+function twoNames(file) {
+  const at = path.resolve(file);
+  return [physical(at) ?? at, path.join(physical(path.dirname(at)) ?? path.dirname(at), path.basename(at))];
+}
 function projectConfigCandidates(cwd) {
   const root = findGitRoot(cwd);
   if (root === null) return [];
   const candidates = AGENT_DIR_ORDER.map((d) => path.join(root, d, 'coal', 'coaltipple.json'));
-  candidates.push(path.join(root, '.claude', '.coaltipple.json')); // LEGACY-1
-  candidates.push(path.join(root, '.coaltipple.json')); // LEGACY-2, always last
-  return candidates;
+  const own = twoNames(path.join(claudeBaseDir(), '.coaltipple.json'));
+  const legacy = [
+    path.join(root, '.claude', '.coaltipple.json'), // LEGACY-1
+    path.join(root, '.coaltipple.json'), // LEGACY-2, always last
+  ];
+  return candidates.concat(legacy.filter((c) => !twoNames(c).some((n) => own.includes(n))));
 }
 // JSONC comment stripper: one left-to-right counted pass, linear on every input shape. The declaration and its body are held
 // byte-equal with scripts/lib/jsonc.mjs and the plugin/ mirror by scripts/lib/jsonc-sync.mjs (ported from CoalMine commit 373c696).
@@ -187,11 +197,15 @@ function openChecked(file, root) {
   }
 }
 // Reads an already-opened config, never past the bound: the size was checked before this read, and the file can grow in between. null = over the bound.
-function readBounded(fd) {
+function readBytes(fd) {
   const buf = Buffer.alloc(MAX_CONFIG_BYTES + 1);
   let n = 0;
   for (let got = 1; got > 0 && n < buf.length; n += got) got = fs.readSync(fd, buf, n, buf.length - n, null);
-  return n > MAX_CONFIG_BYTES ? null : buf.toString('utf8', 0, n);
+  return n > MAX_CONFIG_BYTES ? null : buf.subarray(0, n);
+}
+function readBounded(fd) {
+  const bytes = readBytes(fd);
+  return bytes === null ? null : bytes.toString('utf8');
 }
 // </identity-read-shared: openChecked>
 // A project candidate counts as present when it is a regular file, a link or a folder (a link is refused at the read, silently; a folder reads as no config). A FIFO, a device or a socket at a candidate name is skipped as if absent, so the walk goes on to the next candidate and nothing is ever opened that could wait for a writer. lstat does not block.
@@ -482,11 +496,11 @@ function writeUpdateStamp(today) {
 function updateDirective(mode, days) {
   switch (mode) {
     case 'ask':
-      return `- CoalTipple self-update (ask the user ONCE via your question tool, in their language): "How should CoalTipple keep itself current?" Offer 3 — **auto** (I check for a newer version about every ${days} days and apply updates when you approve; ~1-2K tokens per check), **remind** (a free periodic reminder; you run \`claude plugin update coaltipple@coaltipple\` yourself), **off** (no reminders). Save the choice by setting \`updateMode\` (auto, remind or off) directly in the GLOBAL config file \`~/.claude/.coaltipple.json\` (the one under CLAUDE_CONFIG_DIR if that is set), through your edit tool; in a source checkout of CoalTipple \`node scripts/configure.mjs --updateMode <auto|remind|off>\` does the same (an installed plugin has no scripts/). Do not check now — the saved mode drives future sessions.`;
+      return `- CoalTipple self-update (ask the user ONCE via your question tool, in their language): "How should CoalTipple keep itself current?" Offer 3 — **auto** (I check for a newer version about every ${days} days and apply updates when you approve; ~1-2K tokens per check), **remind** (a free periodic reminder; you run \`claude plugin update coaltipple@coaltipple\` yourself), **off** (no reminders). Save the choice by setting \`updateMode\` (auto, remind or off) directly in the GLOBAL config file \`~/.claude/.coaltipple.json\` (the one under CLAUDE_CONFIG_DIR if that is set), through your edit tool. Do not check now — the saved mode drives future sessions.`;
     case 'auto':
       return '- CoalTipple self-update (standing consent — do this now): follow /coaltipple:update to web-check the latest CoalTipple tag vs the installed plugin.json version. If newer, OFFER `claude plugin update coaltipple@coaltipple` + `/reload-plugins`; if current, say "up to date"; if git/network is unavailable, say so and suggest updating manually later (never assume).';
     case 'remind':
-      return `- CoalTipple self-update reminder (relay to the user in their language, no action needed): it has been ~${days}d since the last CoalTipple update-check — consider \`claude plugin update coaltipple@coaltipple\` to refresh, or switch to auto by setting \`updateMode\` to \`auto\` in the GLOBAL config file \`~/.claude/.coaltipple.json\` (the one under CLAUDE_CONFIG_DIR if that is set); an installed plugin has no scripts/, and in a source checkout \`node scripts/configure.mjs --updateMode auto\` does it.`;
+      return `- CoalTipple self-update reminder (relay to the user in their language, no action needed): it has been ~${days}d since the last CoalTipple update-check — consider \`claude plugin update coaltipple@coaltipple\` to refresh, or switch to auto by setting \`updateMode\` to \`auto\` in the GLOBAL config file \`~/.claude/.coaltipple.json\` (the one under CLAUDE_CONFIG_DIR if that is set).`;
     default:
       return null; // 'off' (or unknown) -> nothing
   }

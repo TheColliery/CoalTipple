@@ -12,12 +12,10 @@ Before choosing a section below, read `updateMode` and the routing off-states na
 - **off** — no reminders.
 
 Save the pick (no forced check — the chosen mode drives future sessions):
-set `updateMode` (`auto`, `remind` or `off`) directly in the GLOBAL config file `~/.claude/.coaltipple.json` (the one under `CLAUDE_CONFIG_DIR` if that is set) with your edit tool; an installed plugin has no `scripts/`. In a source checkout of CoalTipple, `node scripts/configure.mjs --updateMode <auto|remind|off>` does the same.
+set `updateMode` (`auto`, `remind` or `off`) directly in the GLOBAL config file `~/.claude/.coaltipple.json` (the one under `CLAUDE_CONFIG_DIR` if that is set) with your edit tool; an installed plugin has no `scripts/`. In a source checkout of CoalTipple, `node <clone>/scripts/configure.mjs --updateMode <auto|remind|off>` does the same, where `<clone>` is the full path of your clone of CoalTipple.
 
 **auto** (the version CHECK — the only token spend, standing-consented):
-1. Get the latest published tag (graceful — never assume git/network is present):
-   `git ls-remote --tags --sort=-v:refname https://github.com/TheColliery/CoalTipple.git | head -1`
-   (parse the trailing `vX.Y.Z`; ignore `^{}` deref lines).
+1. Read the newest published version from the repository's GitHub releases page or API. If only git is at hand, change to your home folder first and, only if that worked, run `git ls-remote --refs --tags --sort=-v:refname https://github.com/TheColliery/CoalTipple.git` there, in the same shell call. Never run it from the folder of the project you are working in. The first line is the newest; parse its trailing `vX.Y.Z`.
 2. Compare to the installed version in `.claude-plugin/plugin.json` (the plugin cache copy, or the repo copy if working from source).
 3. If a newer tag exists → OFFER (don't auto-run): `claude plugin update coaltipple@coaltipple` then `/reload-plugins`. If current → "up to date."
 4. **Graceful fallback (no-external-assumption):** if `git ls-remote` fails, git is missing, or there is no network, say "Can't check for updates offline — update manually with `claude plugin update coaltipple@coaltipple` when you're back online" and stop. Never crash, never assume a version.

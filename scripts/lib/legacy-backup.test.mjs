@@ -1,14 +1,14 @@
 // Card BB-533: unit tests of scripts/lib/legacy-backup.mjs, the one place the legacy-config migration retires its seed file.
 // The spawn legs of configure-migrate.test.mjs drive the whole CLI through a preload; these call the function directly for the paths the CLI
-// cannot reach (a null snapshot) and for the form's own promises: one rename is the only destroying call, nothing is deleted, and a git
-// probe that cannot answer says "not tracked" instead of throwing. Zero-dep: node:test + node:assert, one temp folder per case, removed by name.
+// cannot reach (a null snapshot) and for the form's own promises: one rename is the only destroying call and nothing is deleted.
+// Zero-dep: node:test + node:assert, one temp folder per case, removed by name.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { retireSeededLegacy, trackedByGit } from './legacy-backup.mjs';
+import { retireSeededLegacy } from './legacy-backup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PREFIX = 'ct-29mj-lb-';
@@ -24,7 +24,7 @@ function makeCase(t) {
   const legacy = path.join(dir, '.coaltipple.json');
   fs.writeFileSync(legacy, TEXT, 'utf8');
   const out = { logs: [], warns: [] };
-  const args = { legacy, configPath: path.join(dir, 'new.json'), ceilingDir: path.dirname(dir), log: (m) => out.logs.push(m), warn: (m) => out.warns.push(m) };
+  const args = { legacy, configPath: path.join(dir, 'new.json'), log: (m) => out.logs.push(m), warn: (m) => out.warns.push(m) };
   return { dir, legacy, bak: `${legacy}.bak`, out, args };
 }
 
@@ -62,12 +62,6 @@ test('a folder at the backup name is not an earlier backup to read: the move is 
   assert.ok(c.out.warns.length >= 1, 'it says so');
   assert.equal(c.out.logs.some((m) => /Migrated the project config/.test(m)), false, 'never printed as migrated');
   assert.ok(fs.existsSync(c.legacy) || fs.existsSync(c.bak), 'whatever happened, the user\'s bytes are still on disk');
-});
-
-test('trackedByGit answers false, not an exception, outside any repository and for a missing file', (t) => {
-  const c = makeCase(t);
-  assert.equal(trackedByGit(c.legacy, path.dirname(c.dir)), false);
-  assert.equal(trackedByGit(path.join(c.dir, 'absent.json'), path.dirname(c.dir)), false);
 });
 
 test('the module that retires the legacy file calls no delete: one rename is the only destroying call (the form of BB-533)', () => {
