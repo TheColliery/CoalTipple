@@ -15,3 +15,9 @@ export function nodeScript(name, dir = fileURLToPath(new URL('..', import.meta.u
   const quoted = quotePath(path.join(dir, name));
   return quoted === null ? `the script ${name} in the scripts folder of your CoalTipple clone, with` : `node ${quoted}`;
 }
+
+// The same words where a sentence ends at the command: the words form ends in "with", so it is told what with.
+export function runScript(name, dir) {
+  const words = nodeScript(name, dir);
+  return words.startsWith('node ') ? words : `${words} Node`;
+}

@@ -187,6 +187,7 @@ for (const lib of ['config-schema.mjs', 'config-load.mjs', 'grade.mjs', 'classif
 console.log('shared regions (conductor vs keywords SSoT):');
 try {
   const { genHotKeywords } = await import(pathToFileURL(path.join(repo, 'scripts', 'build-plugin.mjs')).href);
+  const { runScript } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'shell-quote.mjs')).href);
   const src = fs.readFileSync(path.join(repo, 'hooks', 'coaltipple-conductor.js'), 'utf8');
   const open = '// <coaltipple-shared: hot-keywords>';
   const close = '// </coaltipple-shared: hot-keywords>';
@@ -197,13 +198,14 @@ try {
     const expected = (await genHotKeywords()).trim();
     const cr = String.fromCharCode(13); // CRLF-insensitive: a Windows checkout (autocrlf) yields \r\n; genHotKeywords emits \n
     if (current.split(cr).join('') === expected.split(cr).join('')) ok('hot-keywords in sync with keywords.mjs');
-    else fail('hot-keywords DRIFTED from keywords.mjs — run `node scripts/build-plugin.mjs`');
+    else fail(`hot-keywords DRIFTED from keywords.mjs — run ${runScript('build-plugin.mjs')}`);
   }
 } catch (e) { fail(`shared-region check: ${e.message}`); }
 
 console.log('factory config regions (.coaltipple.json vs keywords.mjs SSoT):');
 try {
   const { REGIONS } = await import(pathToFileURL(path.join(repo, 'scripts', 'build-plugin.mjs')).href);
+  const { runScript } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'shell-quote.mjs')).href);
   const src = fs.readFileSync(path.join(repo, 'platform-configs', '.coaltipple.json'), 'utf8');
   const cr = String.fromCharCode(13); // CRLF-insensitive (Windows autocrlf)
   for (const r of REGIONS.filter((x) => x.file.endsWith('.coaltipple.json'))) {
@@ -213,7 +215,7 @@ try {
     const current = src.slice(src.indexOf('\n', oi) + 1, ci).trim();
     const expected = (await r.gen()).trim();
     if (current.split(cr).join('') === expected.split(cr).join('')) ok(`${name} config in sync with keywords.mjs`);
-    else fail(`${name} config DRIFTED from keywords.mjs -- run \`node scripts/build-plugin.mjs\``);
+    else fail(`${name} config DRIFTED from keywords.mjs -- run ${runScript('build-plugin.mjs')}`);
   }
 } catch (e) { fail(`config-region check: ${e.message}`); }
 
