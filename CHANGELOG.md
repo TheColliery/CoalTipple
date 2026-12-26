@@ -12,7 +12,7 @@ A security fix: update now, on every system
 
 ### Changed
 - The 3.0.1 entry says that your own global settings file stays where it is. That sentence was too wide.
-- When your settings folder is set to another place, only the settings file in that folder counts as your own. A settings file in the default folder is left as it is, and it is not read as a project's.
+- When your settings folder is set to another place, only the settings file in that folder counts as your own. A settings file in the default folder is left as it is, and the plugin's hook and the scripts do not read it as a project's.
 - A script of a clone that tells you to run another one prints that command with its full path.
 
 ## [3.0.1] - 2026-12-25
