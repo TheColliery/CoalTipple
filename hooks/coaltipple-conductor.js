@@ -78,7 +78,8 @@ function containedPath(projectRoot, target) {
 // -> LEGACY-2 <gitroot>/.coaltipple.json.
 const AGENT_DIR_ORDER = ['.claude', '.agents', '.gemini'];
 // Your own global settings file is never taken for a project's old config, although an old shape can spell its path (the home folder, or ~/.claude, as the
-// project root). Each side is compared two ways: the file as it resolves, and its resolved folder with its own name (your file may be a link). A side that
+// project root). Two files are yours: the one in the settings folder in force, and the one in the default folder <home>/.claude, which is counted only for an
+// absolute home. Each side is compared two ways: the file as it resolves, and its resolved folder with its own name (your file may be a link). A side that
 // cannot be resolved is compared as written. The current coal/coaltipple.json paths are always candidates.
 function twoNames(file) {
   const at = path.resolve(file);
@@ -89,6 +90,8 @@ function projectConfigCandidates(cwd) {
   if (root === null) return [];
   const candidates = AGENT_DIR_ORDER.map((d) => path.join(root, d, 'coal', 'coaltipple.json'));
   const own = twoNames(path.join(claudeBaseDir(), '.coaltipple.json'));
+  const home = os.homedir();
+  if (path.isAbsolute(home)) own.push(...twoNames(path.join(home, '.claude', '.coaltipple.json')));
   const legacy = [
     path.join(root, '.claude', '.coaltipple.json'), // LEGACY-1
     path.join(root, '.coaltipple.json'), // LEGACY-2, always last

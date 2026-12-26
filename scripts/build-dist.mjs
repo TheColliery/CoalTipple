@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main.mjs';
 import { DIST_SKIP, isDistSkipped } from './lib/dist-skip.mjs';
+import { runScript } from './lib/shell-quote.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(repo, 'plugin');
@@ -116,7 +117,7 @@ export function checkDist(distRoot = dist, srcRoot = repo) {
 if (isMainModule(import.meta.url)) {
   if (process.argv.includes('--check')) {
     const f = checkDist();
-    if (f.length) { console.error('plugin/ dist OUT OF SYNC:\n' + f.map((x) => '  ' + x).join('\n') + '\n-> run: node scripts/build-dist.mjs'); process.exit(1); }
+    if (f.length) { console.error('plugin/ dist OUT OF SYNC:\n' + f.map((x) => '  ' + x).join('\n') + `\n-> run: ${runScript('build-dist.mjs')}`); process.exit(1); }
     console.log('plugin/ dist in sync with source.');
   } else {
     buildDist();

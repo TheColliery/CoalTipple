@@ -32,6 +32,7 @@ const TESTS = [
   'scripts/lib/legacy-backup.test.mjs',
   'scripts/lib/migration-no-program.test.mjs',
   'scripts/lib/own-global-legacy.test.mjs',
+  'scripts/lib/printed-starts.test.mjs',
   'scripts/lib/configure-utf8.test.mjs',
   'scripts/lib/update-command-text.test.mjs',
   'scripts/lib/configure-readonly.test.mjs',

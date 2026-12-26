@@ -111,7 +111,8 @@ export const AGENT_DIR_ORDER = ['.claude', '.agents', '.gemini'];
 // projectWriteTarget did exactly that, and growing the walk by one entry would have turned
 // LEGACY-1 into a write target. projectConfigCandidates below is built FROM this list.
 // Your own global settings file is never taken for a project's old config, although an old shape can spell its path (the home folder, or ~/.claude, as the
-// project root). Each side is compared two ways: the file as it resolves, and its resolved folder with its own name (your file may be a link). A side that
+// project root). Two files are yours: the one in the settings folder in force, and the one in the default folder <home>/.claude, which is counted only for an
+// absolute home. Each side is compared two ways: the file as it resolves, and its resolved folder with its own name (your file may be a link). A side that
 // cannot be resolved is compared as written. The current coal/coaltipple.json paths are always candidates.
 function twoNames(file) {
   const at = path.resolve(file);
@@ -120,6 +121,7 @@ function twoNames(file) {
 export function projectLegacyPaths(cwd = sessionStart(), home = os.homedir()) {
   const root = findGitRoot(cwd);
   const own = twoNames(globalConfigPath(home));
+  if (path.isAbsolute(home)) own.push(...twoNames(path.join(home, '.claude', '.coaltipple.json')));
   return [
     path.join(root, '.claude', '.coaltipple.json'), // LEGACY-1: CT's own pre-campaign shape
     path.join(root, '.coaltipple.json'), // LEGACY-2 (UMB-133): the bare root dotfile -- what a user reasonably writes; never a candidate until now

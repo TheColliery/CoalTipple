@@ -2,6 +2,19 @@
 
 All notable changes to CoalTipple are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [3.0.2] - 2026-12-26
+
+A security fix: update now, on every system
+
+### Security
+- This release addresses 2 security faults. Update now, on every system.
+- If you run a script from a clone of this repository, update the clone too: updating the installed plugin does not change it.
+
+### Changed
+- The 3.0.1 entry says that your own global settings file stays where it is. That sentence was too wide.
+- When your settings folder is set to another place, only the settings file in that folder counts as your own. A settings file in the default folder is left as it is, and the plugin's hook and the scripts do not read it as a project's.
+- A script of a clone that tells you to run another one prints that command with its full path.
+
 ## [3.0.1] - 2026-12-25
 
 A security fix: update now, on every system
